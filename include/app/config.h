@@ -41,9 +41,8 @@
 // Posicion de la ventana intermedia para procesamiento en WAKEUP (50% de solapamiento entre ventana inicial y central)
 #define INTERMEDIATE_IMPACT_WINDOW_INDEX (START_IMPACT_WINDOW_INDEX / 2)
 
-// Tamaño de la media movil que recorre la ventana de impacto (se calcula a partir del shift).
-#define SLIDING_WINDOW_SHIFT 3 // Shift para promediar con bitshift
-#define SLIDING_WINDOW_SIZE (1 << SLIDING_WINDOW_SHIFT) // 2^3 = 8
+// Factor de desplazamiento (bitshift) para el filtro EMA en aritmética entera (alpha = 1 / 2^EMA_FILTER_SHIFT)
+#define EMA_FILTER_SHIFT 3 // 2^3 = 8 -> alpha = 1/8
 
 // Valor umbral maximo a partir del cual se consigera que hubo caida libre.
 #define THRESHOLD_FREE_FALL  2600// 2300 // 2000 //1500  // Valor provisorio
@@ -54,7 +53,6 @@
 // --- Umbrales para Detección de Reposo e Inmovilidad (MAD sobre magnitudes) ---
 #define THRESHOLD_NO_MOVEMENT_LOW   80.0f   // LSB de MAD: persona quieta (sueño / reposo relativo)
 #define THRESHOLD_NO_MOVEMENT_HIGH  3.0f   // LSB de MAD: reposo estricto (mesa / dispositivo quitado)
-#define ALPHA_FILTER_NO_MOVEMENT    0.1f    // Factor de suavizado para media y MAD
 
 // numero de veces que se procesa el buffer recibido de IMU luego de recibir un evento de "No caida".
 #define NUM_PROCESS_POST_NOMOTION 20
@@ -74,6 +72,9 @@
 // =============================================================================
 #define OFF_WRIST_PROBE_INTERVAL_SEC  60
 #define OFF_WRIST_CONSECUTIVE_TARGET  5
+
+// Umbral de batería baja (en porcentaje)
+#define LOW_BATTERY_THRESHOLD_PERCENT 20
 
 enum WarningId : uint8_t {
     WARN_DEVICE_OFF_WRIST   = 0x01,

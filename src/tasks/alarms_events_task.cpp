@@ -27,6 +27,9 @@ bool AlarmsEventsTask::sendMsg(AppMessage* msg) {
 
 void AlarmsEventsTask::run() {
     AppMessage msg;
+    _bhi260 = BHI260Driver::getInstance();
+    _imu_repo = ImuRepository::getInstance();
+
     while (true) {
         // Esperamos por siempre hasta que llegue un comando (on-demand)
         if (_alarms_events_task_queue.receive(&msg, osWaitForever)) {
@@ -59,7 +62,7 @@ void AlarmsEventsTask::run() {
                 case UPDATE_BUFFER_BHI:
                 {
                     // Actualizar datos del sensor
-                    BHI260Driver::getInstance()->updateFifoData();
+                    _bhi260->updateFifoData();
                     DEBUG_PRINT("[AlarmsEventsTask] Tiempo update sensor (us): "); DEBUG_PRINTLN(micros() - t_start);
                     
                     // Validar emisor y responder
@@ -95,12 +98,12 @@ uint8_t AlarmsEventsTask::evaluateWindow(const uint16_t* magnitudes, uint16_t le
     for (uint16_t i = 0; i < process_len; i++) {
         int32_t x = magnitudes[i];
         
-        // 1. Filtros EMA en aritmética entera (alpha = 1/8)
+        // 1. Filtros EMA en aritmética entera (alpha = 1 / 2^EMA_FILTER_SHIFT)
         // Se asume que media_ema y mad_ema son atributos (int32_t) de la clase.
-        media_ema += (x - media_ema) >> 3;
+        media_ema += (x - media_ema) >> EMA_FILTER_SHIFT;
         
         int32_t diff = abs(x - media_ema);
-        mad_ema += (diff - mad_ema) >> 3;
+        mad_ema += (diff - mad_ema) >> EMA_FILTER_SHIFT;
 
         // 2. Evaluar Caída Libre (Baja dinámica -> evaluado sobre la media)
         if (media_ema < THRESHOLD_FREE_FALL) {
@@ -136,9 +139,8 @@ uint8_t AlarmsEventsTask::evaluateWindow(const uint16_t* magnitudes, uint16_t le
 
 bool AlarmsEventsTask::processImuWindow(bool process_preFall) {
     _lastEvaluatedFlags = 0;
-    ImuRepository* imu = ImuRepository::getInstance();
     
-    if (imu->getAvailableCount() < IMU_FIFO_SIZE) {
+    if (_imu_repo->getAvailableCount() < IMU_FIFO_SIZE) {
         return false; 
     }
 
@@ -146,12 +148,12 @@ bool AlarmsEventsTask::processImuWindow(bool process_preFall) {
     // Procesamiento de las ventanas inicial e intermedia en caso de WAKEUP
     if (process_preFall) {
         // Etapa 1: Ventana inicial desde el inicio del buffer (muestras 0 a IMPACT_WINDOW_SIZE - 1)
-        uint16_t count = imu->copyFifoMagnitudes(_magnitudes, IMPACT_WINDOW_SIZE, 0);
+        uint16_t count = _imu_repo->copyFifoMagnitudes(_magnitudes, IMPACT_WINDOW_SIZE, 0);
         fall_flags |= evaluateWindow(_magnitudes, count);
 
         // Etapa 2: Ventana intermedia (toma la mitad de muestras de la ventana inicial y mitad de la central)
         if (!(fall_flags & FLAG_FALL_DETECTED)) {
-            uint16_t count = imu->copyFifoMagnitudes(_magnitudes, IMPACT_WINDOW_SIZE, INTERMEDIATE_IMPACT_WINDOW_INDEX);
+            uint16_t count = _imu_repo->copyFifoMagnitudes(_magnitudes, IMPACT_WINDOW_SIZE, INTERMEDIATE_IMPACT_WINDOW_INDEX);
             if (count != 0) {
                 fall_flags |= evaluateWindow(_magnitudes, count);
             }
@@ -160,7 +162,7 @@ bool AlarmsEventsTask::processImuWindow(bool process_preFall) {
 
     // Etapa 3 (o única si no es wakeup): Ventana central
     if (!(fall_flags & FLAG_FALL_DETECTED)) {
-        uint16_t count = imu->copyFifoMagnitudes(_magnitudes, IMPACT_WINDOW_SIZE, START_IMPACT_WINDOW_INDEX);
+        uint16_t count = _imu_repo->copyFifoMagnitudes(_magnitudes, IMPACT_WINDOW_SIZE, START_IMPACT_WINDOW_INDEX);
         fall_flags |= evaluateWindow(_magnitudes, count);
     }
 
@@ -186,8 +188,7 @@ bool AlarmsEventsTask::processImuWindow(bool process_preFall) {
 
 bool AlarmsEventsTask::processImuWindowProbe() {
     _lastEvaluatedFlags = 0;
-    ImuRepository* imu = ImuRepository::getInstance();
-    uint16_t count = imu->getAvailableCount();
+    uint16_t count = _imu_repo->getAvailableCount();
     
     if (count == 0) {
         return false;
@@ -197,7 +198,7 @@ bool AlarmsEventsTask::processImuWindowProbe() {
     uint16_t samplesToProcess = (count > IMPACT_WINDOW_SIZE) ? IMPACT_WINDOW_SIZE : count;
     
     // Tomamos las muestras mas recientes (tail)
-    uint16_t copied = imu->copyFifoMagnitudes(_magnitudes, samplesToProcess, 0);
+    uint16_t copied = _imu_repo->copyFifoMagnitudes(_magnitudes, samplesToProcess, 0);
     uint8_t fall_flags = evaluateWindow(_magnitudes, copied);
     
     _lastEvaluatedFlags = fall_flags;

@@ -8,6 +8,8 @@
 
 #include "app/config.h"
 
+class BHI260Driver;
+
 class AlarmsEventsTask {
     // Permitimos que el SystemTask orqueste y envie mensajes a esta tarea
     friend class SystemTask;
@@ -28,6 +30,9 @@ private:
     uint8_t _lastEvaluatedFlags = 0;
     int32_t media_ema;
     int32_t mad_ema;
+
+    BHI260Driver* _bhi260 = nullptr;
+    ImuRepository* _imu_repo = nullptr;
 
     void run();
 

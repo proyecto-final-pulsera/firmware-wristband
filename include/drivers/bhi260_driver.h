@@ -72,10 +72,14 @@ public:
     void enableInterrupt();
     void disableInterrupt();
 
+    void setActive(bool active);
+    bool isActive() const { return _active; }
+
 private:
     BHI260Driver();
     ~BHI260Driver();
     
     uint32_t _interruptPin;
     void (*_isr_handler)(void);
+    bool _active;
 };

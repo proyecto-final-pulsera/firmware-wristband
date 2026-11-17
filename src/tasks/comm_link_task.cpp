@@ -4,7 +4,6 @@
 #include "repositories/temperature_repository.h"
 #include "repositories/event_repository.h"
 #include "drivers/ble_driver.h"
-#include "drivers/led_driver.h"
 #include "tasks/system_task.h"
 #include "utils/debug.h"
 
@@ -35,6 +34,9 @@ void CommLinkTask::run() {
     CommDriver* comm = BleDriver::getInstance();
 #endif
     _comm = comm;
+    _imu_repo = ImuRepository::getInstance();
+    _pres_repo = PressureRepository::getInstance();
+    _temp_repo = TemperatureRepository::getInstance();
 
     while (true) {
         if (_comm_link_task_queue.receive(&msg, 100)) {
@@ -66,6 +68,7 @@ void CommLinkTask::run() {
             _auth_attempts = 0;
             _auth_timer_start_ms = 0;
             comm->setAuthenticated(false);
+            notifyTask<SystemTask>(SystemTask::EVT_BLE_DISCONNECTED);
             DEBUG_PRINTLN("[CommLinkTask] Central desconectado. Sesion reseteada.");
         }
 
@@ -75,7 +78,7 @@ void CommLinkTask::run() {
                 comm->disconnect();
                 comm->setAuthenticated(false);
                 _auth_attempts = 0;
-                LedDriver::getInstance()->setLedColor(RGBColors::blue);
+                notifyTask<SystemTask>(SystemTask::EVT_BLE_DISCONNECTED);
             }
         }
     #endif
@@ -91,60 +94,56 @@ void CommLinkTask::handleTxCommand(const AppMessage& msg, CommDriver* comm) {
 
     switch (msg.event_id) {
         case CMD_TX_IMU_BUFFER: {
-            ImuRepository* imu = ImuRepository::getInstance();
-            imu->lock();
+            _imu_repo->lock();
             uint16_t count = 0;
-            const DataXYZ* buf = imu->getLinearBufferUnprotected(&count);
+            const DataXYZ* buf = _imu_repo->getLinearBufferUnprotected(&count);
             if (buf != nullptr && count > 0) {
                 if (comm->sendPayload(MSG_IMU_BUFFER, (const uint8_t*)buf, count * sizeof(DataXYZ))) {
-                    imu->fifoFlushUnprotected();
+                    _imu_repo->fifoFlushUnprotected();
                 }
             }
-            imu->unlock();
+            _imu_repo->unlock();
             break;
         }
         case CMD_TX_PRESSURE_BUFFER: {
-            PressureRepository* pres = PressureRepository::getInstance();
-            pres->lock();
+            _pres_repo->lock();
             uint16_t count = 0;
-            const float* buf = pres->getLinearBufferUnprotected(&count);
+            const float* buf = _pres_repo->getLinearBufferUnprotected(&count);
             if (buf != nullptr && count > 0) {
                 if (comm->sendPayload(MSG_PRESSURE_BUFFER, (const uint8_t*)buf, count * sizeof(float))) {
-                    pres->fifoFlushUnprotected();
+                    _pres_repo->fifoFlushUnprotected();
                 }
             }
-            pres->unlock();
+            _pres_repo->unlock();
             break;
         }
         case CMD_TX_FALL_SENSORS: {
-            ImuRepository* imu = ImuRepository::getInstance();
-            imu->lock();
+            _imu_repo->lock();
             uint16_t imuCount = 0;
-            const DataXYZ* imuBuf = imu->getLinearBufferUnprotected(&imuCount);
+            const DataXYZ* imuBuf = _imu_repo->getLinearBufferUnprotected(&imuCount);
             if (imuBuf != nullptr && imuCount > 0) {
                 if (comm->sendPayload(MSG_IMU_BUFFER, (const uint8_t*)imuBuf, imuCount * sizeof(DataXYZ))) {
-                    imu->fifoFlushUnprotected();
+                    _imu_repo->fifoFlushUnprotected();
                 }
             }
-            imu->unlock();
+            _imu_repo->unlock();
 
-            PressureRepository* pres = PressureRepository::getInstance();
-            pres->lock();
+            _pres_repo->lock();
             uint16_t presCount = 0;
-            const float* presBuf = pres->getLinearBufferUnprotected(&presCount);
+            const float* presBuf = _pres_repo->getLinearBufferUnprotected(&presCount);
             if (presBuf != nullptr && presCount > 0) {
                 if (comm->sendPayload(MSG_PRESSURE_BUFFER, (const uint8_t*)presBuf, presCount * sizeof(float))) {
-                    pres->fifoFlushUnprotected();
+                    _pres_repo->fifoFlushUnprotected();
                 }
             }
-            pres->unlock();
+            _pres_repo->unlock();
 
-            float temp = TemperatureRepository::getInstance()->getTemp();
+            float temp = _temp_repo->getTemp();
             comm->sendPayload(MSG_TEMPERATURE, (const uint8_t*)&temp, sizeof(float));
             break;
         }
         case CMD_TX_TEMPERATURE: {
-            float temp = TemperatureRepository::getInstance()->getTemp();
+            float temp = _temp_repo->getTemp();
             comm->sendPayload(MSG_TEMPERATURE, (uint8_t*)&temp, sizeof(float));
             break;
         }
@@ -188,7 +187,7 @@ void CommLinkTask::handleTxCommand(const AppMessage& msg, CommDriver* comm) {
 
     // Validar si el envío demoró más que la ventana de impacto (en segundos)
     float elapsed_sec = (millis() - t_start_ms) / 1000.0f;
-    float threshold_sec = (float)IMPACT_WINDOW_SIZE / (float)FREQ_IMU;
+    float threshold_sec = IMPACT_WINDOW_TIME_SEC;
     if (elapsed_sec > threshold_sec) {
         DEBUG_PRINT("[CommLinkTask] ALERTA: Envio demorado! Tiempo (s): "); DEBUG_PRINT(elapsed_sec);
         DEBUG_PRINT(" > Umbral (s): "); DEBUG_PRINTLN(threshold_sec);
@@ -221,6 +220,14 @@ void CommLinkTask::handleRxPacket(CommDriver* comm) {
         MsgType ackedMsg = static_cast<MsgType>(_rx_packet.payload[0]);
         uint8_t status   = _rx_packet.payload[1];
         handleAck(ackedMsg, status);
+    } else if (_rx_packet.type == MSG_MEDICATION_NOTIF) {
+        notifyTask<SystemTask>(SystemTask::EVT_MEDICATION_NOTIF);
+    } else if (_rx_packet.type == MSG_SERVIDOR_STATUS && _rx_packet.length >= 1) {
+        if (_rx_packet.payload[0] == 0x00) {
+            notifyTask<SystemTask>(SystemTask::EVT_INTERNET_DISCONNECTED);
+        } else {
+            notifyTask<SystemTask>(SystemTask::EVT_INTERNET_CONNECTED);
+        }
     }
 }
 
@@ -238,7 +245,7 @@ void CommLinkTask::handleAuthPacket(const uint8_t* payload, uint16_t length, Com
         comm->setAuthenticated(true);
         _auth_attempts = 0;
         _auth_timer_start_ms = 0;
-        LedDriver::getInstance()->setLedColor(RGBColors::green);
+        notifyTask<SystemTask>(SystemTask::EVT_BLE_CONNECTED);
 
         uint8_t ack_payload[2] = { static_cast<uint8_t>(MSG_AUTH), 0x00 };
         comm->sendPayload(MSG_ACK, ack_payload, sizeof(ack_payload));
@@ -258,7 +265,7 @@ void CommLinkTask::handleAuthPacket(const uint8_t* payload, uint16_t length, Com
             comm->disconnect();
             comm->setAuthenticated(false);
             _auth_attempts = 0;
-            LedDriver::getInstance()->setLedColor(RGBColors::blue);
+            notifyTask<SystemTask>(SystemTask::EVT_BLE_DISCONNECTED);
         }
     }
 }

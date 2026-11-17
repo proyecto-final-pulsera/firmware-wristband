@@ -1,14 +1,15 @@
 #include "drivers/button_driver.h"
+#include "utils/debug.h"
+#include "mbed.h"
 
 // ==================================================================
 // Implementación de ButtonDriver (Clase Base)
 // ==================================================================
 
-#include "mbed.h"
-
 ButtonDriver::ButtonDriver(uint8_t pin, bool pullup, InterruptMode mode) 
     : _pin(pin), _pullup(pullup), _mode(mode), _irqHandler(nullptr), _mbedIrq(nullptr),
-      _mdeState(IDLE), _mdeTimer(0), _eventPending(false)
+      _mdeState(IDLE), _mdeActive(false), _mdeTimer(0), _pressTimer(0),
+      _longPressTriggered(false), _shortPressPending(false), _longPressPending(false)
 {
     init();
 }
@@ -68,31 +69,44 @@ bool ButtonDriver::onInterrupt() {
     if (_mdeState == IDLE) {
         // En MbedOS no podemos llamar a detachInterrupt() adentro de una ISR porque usa un Mutex
         // En su lugar, hacemos un enmascaramiento por software (ignoramos los siguientes rebotes)
-        _mdeState = DEBOUNCE_PRESS;  // Arrancamos la MDE
         _mdeTimer = millis();
+        _mdeState = DEBOUNCE_PRESS;
+        _mdeActive = true;
         return true; // Se aceptó la interrupción
     }
     return false; // Estaba en rebote, se ignora
 }
 
 void ButtonDriver::updateMDE() {
+    if (!_mdeActive) {
+        return;
+    }
+
     switch (_mdeState) {
         case IDLE:
-            // En reposo, no hacemos nada
+            _mdeActive = false;
             break;
 
         case DEBOUNCE_PRESS:
-            if ((millis() - _mdeTimer) >= 50) {
+            if ((millis() - _mdeTimer) >= BTN_DEBOUNCE_TIME_MS) {
                 if (getState() == true) { 
-                    _eventPending = true;       // Registramos el evento (pulsación válida)
-                    _mdeState = WAIT_RELEASE;   // Esperamos a que suelte el botón
+                    _pressTimer = millis();     // Iniciamos conteo de tiempo de presión
+                    _longPressTriggered = false;
+                    _mdeState = WAIT_RELEASE;   // Esperamos liberación o cumplimiento de longPress
                 } else {
                     _mdeState = IDLE;           // Falso contacto
+                    _mdeActive = false;
                 }
             }
             break;
 
         case WAIT_RELEASE:
+            // Si aún no se disparó longPress y superó el umbral de tiempo configurado
+            if (!_longPressTriggered && ((millis() - _pressTimer) >= BTN_PRESS_TIME_MS)) {
+                _longPressTriggered = true;
+                longPress();
+            }
+
             if (getState() == false) {          // Si el usuario soltó el botón
                 _mdeTimer = millis();
                 _mdeState = DEBOUNCE_RELEASE;
@@ -100,9 +114,14 @@ void ButtonDriver::updateMDE() {
             break;
 
         case DEBOUNCE_RELEASE:
-            if ((millis() - _mdeTimer) >= 50) {
+            if ((millis() - _mdeTimer) >= BTN_DEBOUNCE_TIME_MS) {
                 if (getState() == false) {
+                    // Si se soltó antes de cumplir el tiempo de longPress, es un shortPress
+                    if (!_longPressTriggered) {
+                        shortPress();
+                    }
                     _mdeState = IDLE;           // Rebote superado
+                    _mdeActive = false;
                 } else {
                     _mdeState = WAIT_RELEASE;   // Sigue presionado físicamente
                 }
@@ -111,38 +130,54 @@ void ButtonDriver::updateMDE() {
     }
 }
 
-bool ButtonDriver::getPressed() {
-    if (_eventPending) {
-        _eventPending = false;
+void ButtonDriver::shortPress() {
+    _shortPressPending = true;
+}
+
+void ButtonDriver::longPress() {
+    _longPressPending = true;
+}
+
+bool ButtonDriver::getShortPressed() {
+    if (_shortPressPending) {
+        _shortPressPending = false;
+        return true;
+    }
+    return false;
+}
+
+bool ButtonDriver::getLongPressed() {
+    if (_longPressPending) {
+        _longPressPending = false;
         return true;
     }
     return false;
 }
 
 // ==================================================================
-// Implementación de PanicButton
+// Implementación de BtnRst (ex PanicButton)
 // ==================================================================
 
-PanicButton::PanicButton() 
-    : ButtonDriver(PANIC_BUTTON_PIN, false, RISING) 
+BtnRst::BtnRst() 
+    : ButtonDriver(RST_BUTTON_PIN, false, RISING) 
 {
 }
 
-PanicButton* PanicButton::getInstance() {
-    static PanicButton instance;
+BtnRst* BtnRst::getInstance() {
+    static BtnRst instance;
     return &instance;
 }
 
 // ==================================================================
-// Implementación de NotifButton
+// Implementación de BtnInterfaz (ex NotifButton)
 // ==================================================================
 
-NotifButton::NotifButton() 
-    : ButtonDriver(NOTIF_BUTTON_PIN, false, RISING) 
+BtnInterfaz::BtnInterfaz() 
+    : ButtonDriver(INTERFAZ_BUTTON_PIN, false, RISING) 
 {
 }
 
-NotifButton* NotifButton::getInstance() {
-    static NotifButton instance;
+BtnInterfaz* BtnInterfaz::getInstance() {
+    static BtnInterfaz instance;
     return &instance;
 }

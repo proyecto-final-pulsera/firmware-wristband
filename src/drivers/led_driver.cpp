@@ -10,10 +10,10 @@ LedDriver::LedDriver() : _ledState(false), _ledColor(RGBColors::off) {
 
 void LedDriver::init() {
     nicla::leds.begin();
-    // Estado inicial: Azul encendido (indica esperando conexión BLE)
-    _ledColor = RGBColors::blue;
-    _ledState = true;
-    nicla::leds.setColor(RGBColors::blue);
+    // Estado inicial: Apagado (el sistema amanece en modo Reset y solo NotifyTelemetryTask controla el LED)
+    _ledColor = RGBColors::off;
+    _ledState = false;
+    nicla::leds.setColor(RGBColors::off);
 }
 
 void LedDriver::setLedState(bool active) {

@@ -8,6 +8,17 @@
 #define KEEP_ALIVE_PERIOD_SEC   60
 #define METRICS_PERIOD_SEC      300 // 5 minutos
 
+class BHI260Driver;
+class BtnRst;
+class BtnInterfaz;
+class MotionRepository;
+class NoMotionRepository;
+
+enum TestState {
+    WAIT_MOTION,
+    WAIT_STILLgit 
+};
+
 class SystemTask {
     // Permitimos que el SystemTask orqueste y envie mensajes a esta tarea
 
@@ -73,10 +84,42 @@ private:
     bool _flag_process_full_buffer = false;
     uint32_t _delayed_tx_count = 0;
 
-    bool _panic_mde_active = false;
-    bool _notif_mde_active = false;
+    // --- Estados y Flags para la MDE de Control / Interfaz de Usuario ---
+    enum SystemUiState : uint8_t {
+        STATE_SYS_RESET = 0,
+        STATE_SYS_BLE_DISCONNECTED,
+        STATE_SYS_PANIC,
+        STATE_SYS_FALL,
+        STATE_SYS_MEDICATION,
+        STATE_SYS_CHARGING,
+        STATE_SYS_NO_INTERNET,
+        STATE_SYS_LOW_BATTERY,
+        STATE_SYS_CONNECTED
+    };
+    SystemUiState _sys_ui_state = STATE_SYS_RESET;
+    SystemUiState _prev_sys_ui_state = STATE_SYS_RESET;
+
+    // Flags de condiciones del sistema (persisten según estado de periféricos/alertas)
+    bool _flag_ble_connected = false;
+    bool _flag_panic_active = false;
+    bool _flag_fall_active = false;
+    bool _flag_medication_active = false;
+    bool _flag_charging_active = false;
+    bool _flag_charger_connected_edge = false;
+    bool _flag_charger_disconnected_edge = false;
+    bool _flag_no_internet_active = false;
+    bool _flag_low_battery_active = false;
+
+    // Instancias de Singletons cacheadas al inicio de run()
+    BHI260Driver* _bhi260 = nullptr;
+    BtnRst* _btn_rst = nullptr;
+    BtnInterfaz* _btn_interfaz = nullptr;
+    MotionRepository* _motion_repo = nullptr;
+    NoMotionRepository* _no_motion_repo = nullptr;
 
     void run();
+    void updateSystemUiMde();
+    void applySystemUiStateActions();
     void updateBhiMde();
     void updateButtonsMde();
 
@@ -104,8 +147,15 @@ public:
         CMD_PROCESS_ALARM,
         CMD_UPDATE_STATE,
         EVT_BATTERY_LOW,
-        CMD_EVALUATE_PANIC_BUTTON,
-        CMD_EVALUATE_NOTIF_BUTTON,
+        EVT_BATTERY_OK,
+        EVT_CHARGER_CONNECTED,
+        EVT_CHARGER_DISCONNECTED,
+        EVT_BLE_CONNECTED,
+        EVT_BLE_DISCONNECTED,
+        EVT_INTERNET_CONNECTED,
+        EVT_INTERNET_DISCONNECTED,
+        EVT_MEDICATION_NOTIF,
+        EVT_BUTTON_IRQ,
         BHI_UPDATED,
         EVT_BHI_INTERRUPT,
         EVT_TX_DELAYED,

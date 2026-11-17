@@ -45,19 +45,19 @@ void isr_serial_rx() {
 }
 #endif
 
-void isr_panic_button() {
-    if (PanicButton::getInstance()->onInterrupt()) {
+void isr_rst_button() {
+    if (BtnRst::getInstance()->onInterrupt()) {
         AppMessage msg;
-        msg.event_id = SystemTask::CMD_EVALUATE_PANIC_BUTTON;
+        msg.event_id = SystemTask::EVT_BUTTON_IRQ;
         msg.emisor_id = TASK_ISR_ROUTINE; 
         SystemTask::getInstance().sendMsg(&msg);
     }
 }
 
-void isr_notif_button() {
-    if (NotifButton::getInstance()->onInterrupt()) {
+void isr_interfaz_button() {
+    if (BtnInterfaz::getInstance()->onInterrupt()) {
         AppMessage msg;
-        msg.event_id = SystemTask::CMD_EVALUATE_NOTIF_BUTTON;
+        msg.event_id = SystemTask::EVT_BUTTON_IRQ;
         msg.emisor_id = TASK_ISR_ROUTINE; 
         SystemTask::getInstance().sendMsg(&msg);
     }
@@ -109,11 +109,11 @@ void App::init() {
     led->init();
 
     DEBUG_PRINTLN("[App Init] Seteando IRQ Handlers");
-    PanicButton* panicBtn = PanicButton::getInstance();
-    panicBtn->setIrqHandler(isr_panic_button);
+    BtnRst* btnRst = BtnRst::getInstance();
+    btnRst->setIrqHandler(isr_rst_button);
 
-    NotifButton* notifBtn = NotifButton::getInstance();
-    notifBtn->setIrqHandler(isr_notif_button);
+    BtnInterfaz* btnInterfaz = BtnInterfaz::getInstance();
+    btnInterfaz->setIrqHandler(isr_interfaz_button);
 
     // ------------------------------------------------------------------------
     // Inicializar Repositorios de Sensores
@@ -154,8 +154,8 @@ void App::init() {
     bhi260->enableInterrupt();
     bhi260->flushFIFOs();
 
-    panicBtn->enableInterrupt();
-    notifBtn->enableInterrupt();
+    btnRst->enableInterrupt();
+    btnInterfaz->enableInterrupt();
     comm->attachRxInterrupt(); // Attachea la ISR al evento de Rx por BLE a nivel FW
     DEBUG_PRINTLN("[App Init] Inicializacion del sistema completada");
 }

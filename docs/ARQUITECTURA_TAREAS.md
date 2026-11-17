@@ -169,3 +169,73 @@ Debido a que `ImuRepository` y `PressureRepository` son accedidos concurrentemen
 1. **Riesgo de Inconsistencia:** Si la transmisión I/O se realizara fuera de una sección crítica, `AlarmsEventsTask` podría inyectar nuevas muestras en el buffer mientras `CommLinkTask` las transmite, corrompiendo la memoria contigua o provocando que el posterior vaciado (`fifoFlush`) destruya las muestras recién ingresadas.
 2. **Patrón Atómico Lock / Unlock:** `CommLinkTask` encierra la lectura contigua, la transmisión serie y el vaciado entre `repo->lock()` y `repo->unlock()`, utilizando exclusivamente las variantes `*Unprotected()` (`getLinearBufferUnprotected()`, `fifoFlushUnprotected()`).
 3. **Comportamiento en Escritura:** Si `AlarmsEventsTask` intenta escribir mediante `push()` durante el lapso de transmisión, la llamada a `rtos::ScopedMutexLock lock(_mutex)` se suspenderá automáticamente de forma transparente en el RTOS hasta que `CommLinkTask` invoque `repo->unlock()`, garantizando cero pérdida o corrupción de datos.
+
+---
+
+## 5. Máquina de Estados de Interfaz de Usuario (UI) y Tiempos de Control
+
+La interfaz de usuario y el modo operativo general de la pulsera están gobernados por la MDE `updateSystemUiMde()` dentro de `SystemTask`, mientras que la ejecución física no bloqueante de los patrones lumínicos y hápticos reside exclusivamente en `NotifyTelemetryTask` (`updateLedMDE()` y `updateVibratorMDE()`). Ninguna otra tarea o driver acciona directamente `LedDriver` ni `VibratorDriver`.
+
+### 5.1. Tiempos Configurados (Macros)
+
+#### Pulsadores (`include/drivers/button_driver.h`)
+| Macro | Valor | Descripción |
+| :--- | :---: | :--- |
+| `BTN_DEBOUNCE_TIME_MS` | `50 ms` | Tiempo de filtrado antirebote al presionar y al soltar (`BtnRst` y `BtnInterfaz`). |
+| `BTN_PRESS_TIME_MS` | `5000 ms` (`5 s`) | Umbral único de discriminación: si se suelta antes de `5 s` dispara `shortPress()`; al cumplir `5 s` presionado dispara `longPress()`. |
+
+#### Vibrador y LED (`include/tasks/notify_telemetry_task.h`)
+| Macro | Valor | Descripción |
+| :--- | :---: | :--- |
+| `NOTIFY_MDE_TICK_MS` | `50 ms` | Período de actualización de las MDEs de `NotifyTelemetryTask` cuando el vibrador o el parpadeo del LED están activos. Cuando ambos están inactivos, la tarea duerme con `osWaitForever`. |
+| `VIB_TIME_2S_MS` | `2000 ms` (`2 s`) | Duración total para vibración corta (`VIB_DURATION_2S`). |
+| `VIB_TIME_4S_MS` | `4000 ms` (`4 s`) | Duración total para vibración media (`VIB_DURATION_4S`). |
+| `VIB_TIME_7S_MS` | `7000 ms` (`7 s`) | Duración total para vibración larga (`VIB_DURATION_7S`). |
+| `VIB_INTERMITTENT_ON_MS` | `250 ms` | Tiempo de encendido (`Ton`) por ciclo en modo vibración intermitente. |
+| `VIB_INTERMITTENT_PERIOD_MS` | `500 ms` | Período total del ciclo en modo vibración intermitente (`250 ms` ON / `250 ms` OFF). |
+| `VIB_CRESCENDO_STEP_MS` | `100 ms` | Paso de actualización secuencial de intensidad en modo *crescendo*. |
+| `VIB_DEFAULT_MAX_STRENGTH` | `70 %` | Intensidad máxima por defecto para vibración continua e intermitente. |
+| `VIB_CRESCENDO_MAX_STRENGTH` | `100 %` | Intensidad máxima final para el modo *crescendo*. |
+| `LED_ON_TIME_300MS_MS` | `300 ms` | Tiempo de encendido (`Ton`) corto del LED en modo intermitente (`LED_ON_300MS`). |
+| `LED_ON_TIME_1S_MS` | `1000 ms` (`1 s`) | Tiempo de encendido (`Ton`) largo del LED en modo intermitente (`LED_ON_1S`). |
+| `LED_PERIOD_1S_MS` | `1000 ms` (`1 s`) | Período de parpadeo rápido del LED (`LED_PERIOD_1S`). |
+| `LED_PERIOD_10S_MS` | `10000 ms` (`10 s`) | Período de parpadeo medio del LED (`LED_PERIOD_10S`). |
+| `LED_PERIOD_1MIN_MS` | `60000 ms` (`1 min`) | Período de parpadeo lento del LED (`LED_PERIOD_1MIN`). |
+
+---
+
+### 5.2. Estados de la MDE del Sistema (`SystemUiState`) y Orden de Prioridad
+
+El sistema evalúa los estados según el siguiente orden estricto de prioridad (de mayor a menor), además del estado inicial/especial de `RESET`:
+
+| Prioridad | Estado (`SystemUiState`) | Condición de Entrada | Condición de Salida | LED (`CMD_LED_NOTIFY`) | Vibrador (`CMD_VIBRATOR_*`) | Procesamiento BHI / Caídas (`updateBhiMde()`) | Timers Cíclicos (`Metrics` / `KeepAlive`) |
+| :---: | :--- | :--- | :--- | :--- | :--- | :---: | :---: |
+| **Especial** | `STATE_SYS_RESET` | Arranque inicial del sistema, o `btnRst` en presión larga (`>= 5 s`) desde cualquier estado **excepto** Pánico y Caída. | `btnRst` en presión larga (`>= 5 s`). | Apagado (`CMD_LED_STOP`) | Apagado (`CMD_VIBRATOR_STOP`) | **Desactivado** (`_flag_bhi_enabled = false`, FIFO apagada) | Todos desactivados |
+| **1 (Máxima)** | `STATE_SYS_BLE_DISCONNECTED` | Sin enlace BLE autenticado (`!_flag_ble_connected`). | Autenticación/conexión exitosa (`EVT_BLE_CONNECTED`). | **Azul** intermitente (`Ton = 300 ms`, `T = 10 s`) | — | **Desactivado** (`_flag_bhi_enabled = false`, FIFO apagada) | Todos desactivados |
+| **2** | `STATE_SYS_PANIC` | `btnInterfaz` en presión larga (`>= 5 s`). | `btnInterfaz` en presión corta (`< 5 s`). *(Bloquea `btnRst`)*. | **Blanco** intermitente (`Ton = 300 ms`, `T = 1 s`) | Al entrar: Intermitente corto (`2 s`). Al salir: `CMD_VIBRATOR_STOP`. | **Activo** | Activos |
+| **3** | `STATE_SYS_FALL` | Caída confirmada por `AlarmsEventsTask` (`FLAG_FALL_DETECTED`). | `btnInterfaz` en presión corta (`< 5 s`). *(Bloquea `btnRst`)*. | **Blanco** intermitente (`Ton = 300 ms`, `T = 1 s`) | Al entrar: Intermitente corto (`2 s`). Al salir: `CMD_VIBRATOR_STOP`. | **Activo** | Activos |
+| **4** | `STATE_SYS_MEDICATION` | Recepción de `MSG_MEDICATION_NOTIF` (`0x0D`) por comunicación. | `btnInterfaz` en presión corta (`< 5 s`). | **Amarillo** continuo (`LED_MODE_SOLID`) | Al entrar: Intermitente largo (`7 s`). Al salir: `CMD_VIBRATOR_STOP`. | **Activo** | Activos |
+| **5** | `STATE_SYS_CHARGING` | `PmicTask` detecta cargador conectado (`EVT_CHARGER_CONNECTED`). | `PmicTask` detecta desconexión (`EVT_CHARGER_DISCONNECTED`). | **Blanco** continuo (`LED_MODE_SOLID`) | Flanco de conexión y flanco de desconexión: Continuo corto (`2 s`). | **Desactivado** (`_flag_bhi_enabled = false`, FIFO apagada) | `KeepAlive` y `Metrics` activos; `OffWrist` pausado |
+| **6** | `STATE_SYS_NO_INTERNET` | Recepción de `MSG_SERVIDOR_STATUS` (`0x0E`) con payload `0x00`. | Recepción de `MSG_SERVIDOR_STATUS` (`0x0E`) con payload `0x01`. | **Rojo** intermitente (`Ton = 300 ms`, `T = 1 min`) | — | **Activo** | Activos |
+| **7** | `STATE_SYS_LOW_BATTERY` | `PmicTask` detecta batería `<= 20%` (`EVT_BATTERY_LOW`). | `PmicTask` detecta batería `> 20%` (`EVT_BATTERY_OK`). | **Rojo** intermitente (`Ton = 300 ms`, `T = 10 s`) | — | **Activo** | **Pausa `Metrics`** (`setMetricsTimer(false)`); `KeepAlive` activo |
+| **8 (Mínima)** | `STATE_SYS_CONNECTED` | Enlace conectado y ninguna condición de prioridad 1–7 activa. | Activación de cualquier condición superior o `btnRst` largo. | **Verde** intermitente (`Ton = 300 ms`, `T = 1 min`) | — | **Activo** | Todos activos |
+
+---
+
+### 5.3. Detalle de Procesamiento por Caso
+
+1. **Ciclo de Ejecución en `SystemTask::run()`:**
+   - La tarea lee su cola `_system_task_queue` y únicamente enciende los flags internos asociados al evento recibido (`_flag_btn_rst_long`, `_flag_btn_interfaz_short`, `_flag_btn_interfaz_long`, `_flag_ble_connected`, `_flag_charging_active`, `_flag_low_battery_active`, `_flag_no_internet_active`, `_flag_medication_active`, flags de BHI, etc.).
+   - A continuación ejecuta en orden:
+     1. `updateSystemUiMde()`: evalúa el estado actual dentro del `switch (_sys_ui_state)` y, si corresponde transicionar a un estado de mayor o menor prioridad, ejecuta en la propia transición los envíos a `NotifyTelemetryTask`, `CommLinkTask`, el ajuste de timers y el flag `_flag_bhi_enabled`.
+     2. `updateButtonsMde()`: se ejecuta **siempre** en todos los estados para garantizar la detección de pulsaciones cortas y largas de `btnRst` y `btnInterfaz`.
+     3. `updateBhiMde()`: valida al inicio de la función si `_flag_bhi_enabled` es `true` y si existen flags pendientes del BHI. Si `_flag_bhi_enabled` es `false` (estados `RESET`, `BLE_DISCONNECTED` y `CHARGING`), limpia los flags del BHI y retorna sin procesar. Si detecta una caída (`FLAG_FALL_DETECTED`), activa `_flag_fall_active = true`, envía `CMD_TX_FALL_SENSORS` y `CMD_TX_ALARM` a `CommLinkTask`, y dispara inmediatamente la transición a `STATE_SYS_FALL` en `updateSystemUiMde()`.
+
+2. **Procesamiento No Bloqueante en `NotifyTelemetryTask`:**
+   - **Vibrador (`updateVibratorMDE()`):**
+     - Si llega un comando de vibración (`CMD_VIBRATOR_INTERMITTENT`, `CMD_VIBRATOR_CONTINUOUS`, `CMD_VIBRATOR_CRESCENDO`) mientras `_vib_active` es `true`, el mensaje no interrumpe la vibración actual sino que se reencola automáticamente en `_mailbox` para ejecutarse al finalizar el gesto en curso.
+     - Al recibir el mensaje con el vibrador libre, solo se configuran `_vib_duration_ms`, `_vib_ton_ms`, `_vib_period_ms`, `_vib_max_strength`, `_vib_mode` y `_vib_active = true`. La propia MDE enciende el driver y gestiona los tiempos `ON`/`OFF` o los incrementos secuenciales de intensidad (`VIB_MODE_CRESCENDO`) hasta cumplir `_vib_duration_ms` o recibir `CMD_VIBRATOR_STOP`.
+   - **LED (`updateLedMDE()`):**
+     - Al recibir `CMD_LED_NOTIFY`, decodifica color, `Ton` (`300 ms` / `1 s`) y `Periodo` (`1 s` / `10 s` / `1 min`).
+     - Si el modo es `LED_MODE_SOLID`, deja el LED encendido con `_led_active = false` para no requerir ticks periódicos.
+     - Si el modo es `LED_MODE_BLINK`, activa `_led_active = true` y alterna entre `LED_STATE_ON` (durante `_led_ton_ms`) y `LED_STATE_OFF` (hasta completar `_led_period_ms`) de forma indefinida hasta recibir otro `CMD_LED_NOTIFY` o `CMD_LED_STOP`.

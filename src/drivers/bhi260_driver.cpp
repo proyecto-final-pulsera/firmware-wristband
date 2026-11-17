@@ -10,6 +10,7 @@ BHI260Driver::BHI260Driver() {
     // We will initialize it here or leave it for later as requested.
     _interruptPin = INT_BHI260; // Use Nicla's default BHI260 interrupt pin
     _isr_handler = nullptr;
+    _active = false;
 }
 
 BHI260Driver::~BHI260Driver() {
@@ -112,6 +113,13 @@ void BHI260Driver::enableInterrupt() {
 void BHI260Driver::disableInterrupt() {
     if (_interruptPin != 0xFFFFFFFF) {
         detachInterrupt(digitalPinToInterrupt(_interruptPin));
+    }
+}
+
+void BHI260Driver::setActive(bool active) {
+    _active = active;
+    if (!_active) {
+        disableNonWakeupFIFO();
     }
 }
 

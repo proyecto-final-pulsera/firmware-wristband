@@ -23,14 +23,25 @@ enum MsgPriority : uint8_t {
 // Flags específicos para el control del LED (CMD_LED_NOTIFY)
 // Se configuran usando operaciones bit a bit en 8 bits
 enum LedNotifyFlags : uint8_t {
-    LED_COLOR_OFF   = 0x00,
-    LED_COLOR_RED   = 0x01,
-    LED_COLOR_GREEN = 0x02,
-    LED_COLOR_BLUE  = 0x04,
-    LED_COLOR_YELLOW= 0x03, // RED | GREEN
+    LED_COLOR_OFF    = 0x00,
+    LED_COLOR_RED    = 0x01,
+    LED_COLOR_GREEN  = 0x02,
+    LED_COLOR_BLUE   = 0x04,
+    LED_COLOR_YELLOW = 0x03, // RED | GREEN
+    LED_COLOR_WHITE  = 0x07, // RED | GREEN | BLUE
+    LED_COLOR_MASK   = 0x07,
     
-    LED_MODE_SOLID  = 0x10,
-    LED_MODE_BLINK  = 0x20,
+    LED_MODE_SOLID   = 0x10,
+    LED_MODE_BLINK   = 0x20,
+
+    // Tiempo de encendido en modo blink (bit 3)
+    LED_ON_300MS     = 0x00,
+    LED_ON_1S        = 0x08,
+
+    // Periodo en modo blink (bits 6..7)
+    LED_PERIOD_1S    = 0x00,
+    LED_PERIOD_10S   = 0x40,
+    LED_PERIOD_1MIN  = 0x80,
     
     // Perfiles pre-armados (como los viejos setLedWarn, setLedNotif)
     LED_PROFILE_WARN  = (LED_COLOR_YELLOW | LED_MODE_SOLID),

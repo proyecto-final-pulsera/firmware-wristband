@@ -8,7 +8,8 @@
 #include "tasks/alarms_events_task.h"
 #include "app/config.h"
 #include "drivers/comm_driver.h"
-#include "drivers/led_driver.h"
+
+class TemperatureRepository;
 
 // Struct de métricas como template para el futuro
 struct MetricsData {
@@ -35,6 +36,9 @@ private:
     uint8_t _retry_counts[16] = {0};
 
     CommDriver* _comm = nullptr;
+    ImuRepository* _imu_repo = nullptr;
+    PressureRepository* _pres_repo = nullptr;
+    TemperatureRepository* _temp_repo = nullptr;
     uint8_t _auth_attempts = 0;
     uint32_t _auth_timer_start_ms = 0;
     bool _was_connected = true;

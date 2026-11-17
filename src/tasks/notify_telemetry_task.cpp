@@ -6,9 +6,18 @@
 #include "drivers/vibrator_driver.h"
 #include "utils/debug.h"
 
-#define VIB_TIME_2S_MS 2000
-#define VIB_TIME_4S_MS 4000
-#define VIB_TIME_7S_MS 7000
+static RGBColors decodeLedColor(uint8_t flags) {
+    switch (flags & LED_COLOR_MASK) {
+        case LED_COLOR_RED:                             return RGBColors::red;
+        case LED_COLOR_GREEN:                           return RGBColors::green;
+        case LED_COLOR_BLUE:                            return RGBColors::blue;
+        case LED_COLOR_YELLOW:                          return RGBColors::yellow;
+        case (LED_COLOR_RED | LED_COLOR_BLUE):          return RGBColors::magenta;
+        case (LED_COLOR_GREEN | LED_COLOR_BLUE):        return RGBColors::cyan;
+        case (LED_COLOR_RED | LED_COLOR_GREEN | LED_COLOR_BLUE): return RGBColors::white;
+        default:                                        return RGBColors::off;
+    }
+}
 
 BatteryData NotifyTelemetryTask::_shared_battery_data = {0, false};
 MetricsData NotifyTelemetryTask::_shared_metrics_data = {0};
@@ -28,64 +37,108 @@ bool NotifyTelemetryTask::sendMsg(AppMessage* msg) {
 
 void NotifyTelemetryTask::updateMetrics() {
     // Actualizar step_count desde el repositorio
-    _shared_metrics_data.step_count = StepCounterRepository::getInstance()->getEventCount();
-    StepCounterRepository::getInstance()->clearEventCount();
+    _shared_metrics_data.step_count = _step_repo->getEventCount();
+    _step_repo->clearEventCount();
 }
 
 void NotifyTelemetryTask::run() {
     AppMessage msg;
+    _vibrador = VibratorDriver::getInstance();
+    _led = LedDriver::getInstance();
+    _battery = BatteryDriver::getInstance();
+    _step_repo = StepCounterRepository::getInstance();
     
     while (true) {
-        // Esperamos un mensaje bloqueando indefinidamente (Cero timeouts dinámicos)
-        if (_mailbox.receive(&msg, osWaitForever)) {
+        // Si alguna MDE está activa, esperamos con timeout periódico; si ambas están inactivas, bloqueamos sin consumir CPU
+        uint32_t timeout_ms = (_vib_active || _led_active) ? NOTIFY_MDE_TICK_MS : osWaitForever;
+        bool requeued_vib = false;
+
+        if (_mailbox.receive(&msg, timeout_ms)) {
             switch (msg.event_id) {
                 case CMD_VIBRATOR_INTERMITTENT: {
-                    /* ADVERTENCIA: Las rutinas de vibracion son bloqueantes (usan sleep_for).
-                     * Si se envian multiples solicitudes seguidas, bloquearan otras rutinas. */
-                    uint32_t duration_ms = decodeVibratorDuration(msg.flags);
-                    playVibratorIntermittent(duration_ms);
+                    if (_vib_active) {
+                        if (!sendMsg(&msg)) {
+                            DEBUG_PRINTLN("[NOTIFY_TELEMETRY] Mailbox lleno al reencolar vibracion");
+                        }
+                        requeued_vib = true;
+                        break;
+                    }
+                    _vib_duration_ms = DECODE_VIBRATOR_DURATION(msg.flags);
+                    _vib_ton_ms = VIB_INTERMITTENT_ON_MS;
+                    _vib_period_ms = VIB_INTERMITTENT_PERIOD_MS;
+                    _vib_max_strength = VIB_DEFAULT_MAX_STRENGTH;
+                    _vib_mode = VIB_MODE_INTERMITTENT;
+                    _vib_active = true;
                     break;
                 }
                 case CMD_VIBRATOR_CONTINUOUS: {
-                    /* ADVERTENCIA: Las rutinas de vibracion son bloqueantes (usan sleep_for).
-                     * Si se envian multiples solicitudes seguidas, bloquearan otras rutinas. */
-                    uint32_t duration_ms = decodeVibratorDuration(msg.flags);
-                    playVibratorContinuous(duration_ms);
+                    if (_vib_active) {
+                        if (!sendMsg(&msg)) {
+                            DEBUG_PRINTLN("[NOTIFY_TELEMETRY] Mailbox lleno al reencolar vibracion");
+                        }
+                        requeued_vib = true;
+                        break;
+                    }
+                    _vib_duration_ms = DECODE_VIBRATOR_DURATION(msg.flags);
+                    _vib_ton_ms = _vib_duration_ms;
+                    _vib_period_ms = _vib_duration_ms;
+                    _vib_max_strength = VIB_DEFAULT_MAX_STRENGTH;
+                    _vib_mode = VIB_MODE_CONTINUOUS;
+                    _vib_active = true;
                     break;
                 }
                 case CMD_VIBRATOR_CRESCENDO: {
-                    /* ADVERTENCIA: Las rutinas de vibracion son bloqueantes (usan sleep_for).
-                     * Si se envian multiples solicitudes seguidas, bloquearan otras rutinas. */
-                    uint32_t duration_ms = decodeVibratorDuration(msg.flags);
-                    playVibratorCrescendo(duration_ms);
+                    if (_vib_active) {
+                        if (!sendMsg(&msg)) {
+                            DEBUG_PRINTLN("[NOTIFY_TELEMETRY] Mailbox lleno al reencolar vibracion");
+                        }
+                        requeued_vib = true;
+                        break;
+                    }
+                    _vib_duration_ms = DECODE_VIBRATOR_DURATION(msg.flags);
+                    _vib_ton_ms = VIB_CRESCENDO_STEP_MS;
+                    _vib_period_ms = VIB_CRESCENDO_STEP_MS;
+                    _vib_max_strength = VIB_CRESCENDO_MAX_STRENGTH;
+                    _vib_mode = VIB_MODE_CRESCENDO;
+                    _vib_active = true;
+                    break;
+                }
+                case CMD_VIBRATOR_STOP: {
+                    stopVibrator();
                     break;
                 }
                 case CMD_LED_NOTIFY: {
-                    uint32_t led_flags = msg.flags;
-                    LedDriver* led = LedDriver::getInstance();
-                    
-                    if (led_flags == LED_COLOR_OFF) {
-                        led->setLedState(false);
-                    } else if (led_flags == LED_PROFILE_WARN) {
-                        led->setLedWarn();
-                    } else if (led_flags == LED_PROFILE_ALARM) {
-                        led->setLedAlarm();
-                    } else if (led_flags == LED_PROFILE_NOTIF) {
-                        led->setLedNotif();
+                    uint8_t led_flags = msg.flags;
+
+                    if ((led_flags & LED_COLOR_MASK) == LED_COLOR_OFF) {
+                        stopLed();
                     } else {
-                        // Procesar colores custom
-                        if (led_flags & LED_COLOR_RED)   led->setLedColor(RGBColors::red);
-                        if (led_flags & LED_COLOR_GREEN) led->setLedColor(RGBColors::green);
-                        if (led_flags & LED_COLOR_BLUE)  led->setLedColor(RGBColors::blue);
-                        
-                        led->setLedState(true);
+                        _led->setLedColor(decodeLedColor(led_flags));
+                        _led->setLedState(true);
+                        _led_state = LED_STATE_ON;
+
+                        if (led_flags & LED_MODE_BLINK) {
+                            _led_ton_ms = DECODE_LED_ON_TIME(led_flags);
+                            _led_period_ms = DECODE_LED_PERIOD(led_flags);
+                            _led_cycle_ms = millis();
+                            _led_active = true;
+                        } else {
+                            // Modo sólido: permanece en ON sin requerir ticks periódicos
+                            _led_ton_ms = LED_PERIOD_1S_MS;
+                            _led_period_ms = LED_PERIOD_1S_MS;
+                            _led_active = false;
+                        }
                     }
+                    break;
+                }
+                case CMD_LED_STOP: {
+                    stopLed();
                     break;
                 }
                 case CMD_NOTIF_BATTERY_DATA: {
                     // Actualizamos valores reales
-                    _shared_battery_data.charge_percent = BatteryDriver::getInstance()->getBatteryCharge();
-                    _shared_battery_data.is_charging = (BatteryDriver::getInstance()->getOperatingStatus() == OperatingStatus::Charging);
+                    _shared_battery_data.charge_percent = _battery->getBatteryCharge();
+                    _shared_battery_data.is_charging = (_battery->getOperatingStatus() == OperatingStatus::Charging);
                     
                     DEBUG_PRINT("[NOTIFY_TELEMETRY] Nivel de bateria ");
                     DEBUG_PRINTLN(_shared_battery_data.is_charging);
@@ -116,55 +169,110 @@ void NotifyTelemetryTask::run() {
                 }
             }
         }
+
+        // Actualizamos ambas MDEs en cada iteración
+        updateVibratorMDE();
+        updateLedMDE();
+
+        // Evitamos busy-loop cuando se reencoló una vibración porque el vibrador sigue ocupado
+        if (requeued_vib) {
+            rtos::ThisThread::sleep_for(std::chrono::milliseconds(NOTIFY_MDE_TICK_MS));
+        }
     }
 }
 
-uint32_t NotifyTelemetryTask::decodeVibratorDuration(uint8_t flags) {
-    if (flags & VIB_DURATION_4S) return VIB_TIME_4S_MS;
-    if (flags & VIB_DURATION_7S) return VIB_TIME_7S_MS;
-    return VIB_TIME_2S_MS;
+void NotifyTelemetryTask::stopVibrator() {
+    _vibrador->setStrength(0);
+    _vibrador->disable();
+    _vib_state = VIB_STATE_IDLE;
+    _vib_mode = VIB_MODE_NONE;
+    _vib_active = false;
 }
 
-void NotifyTelemetryTask::playVibratorIntermittent(uint32_t duration_ms) {
-    VibratorDriver* vibrador = VibratorDriver::getInstance();
-    vibrador->enable();
-    
-    uint32_t elapsed = 0;
-    bool on = true;
-    while (elapsed < duration_ms) {
-        vibrador->setStrength(on ? 70 : 0);
-        rtos::ThisThread::sleep_for(std::chrono::milliseconds(250));
-        elapsed += 250;
-        on = !on;
+void NotifyTelemetryTask::updateVibratorMDE() {
+    if (!_vib_active) {
+        return;
     }
-    
-    vibrador->setStrength(0);
-    vibrador->disable();
-}
 
-void NotifyTelemetryTask::playVibratorContinuous(uint32_t duration_ms) {
-    VibratorDriver* vibrador = VibratorDriver::getInstance();
-    vibrador->enable();
-    
-    vibrador->setStrength(70);
-    rtos::ThisThread::sleep_for(std::chrono::milliseconds(duration_ms));
-    
-    vibrador->setStrength(0);
-    vibrador->disable();
-}
+    uint32_t now = millis();
 
-void NotifyTelemetryTask::playVibratorCrescendo(uint32_t duration_ms) {
-    VibratorDriver* vibrador = VibratorDriver::getInstance();
-    vibrador->enable();
-    
-    uint32_t steps = duration_ms / 100;
-    for (uint32_t i = 1; i <= steps; i++) {
-        uint8_t strength = (uint8_t)((i * 100) / steps);
-        if (strength > 100) strength = 100;
-        vibrador->setStrength(strength);
-        rtos::ThisThread::sleep_for(std::chrono::milliseconds(100));
+    // Arranque inicial dentro de la MDE al activarse el flag
+    if (_vib_state == VIB_STATE_IDLE) {
+        _vib_start_ms = now;
+        _vib_cycle_ms = now;
+        _vib_crescendo_step = 1;
+
+        uint8_t strength = _vib_max_strength;
+        if (_vib_mode == VIB_MODE_CRESCENDO) {
+            uint32_t steps = _vib_duration_ms / _vib_period_ms;
+            if (steps == 0) steps = 1;
+            strength = (uint8_t)((_vib_crescendo_step * _vib_max_strength) / steps);
+            if (strength > _vib_max_strength) strength = _vib_max_strength;
+        }
+
+        _vibrador->enable();
+        _vibrador->setStrength(strength);
+        _vib_state = VIB_STATE_ON;
+        return;
     }
-    
-    vibrador->setStrength(0);
-    vibrador->disable();
+
+    if ((now - _vib_start_ms) >= _vib_duration_ms) {
+        stopVibrator();
+        return;
+    }
+
+    uint32_t elapsed = now - _vib_cycle_ms;
+
+    if (_vib_state == VIB_STATE_ON) {
+        if (_vib_ton_ms < _vib_period_ms && elapsed >= _vib_ton_ms) {
+            _vibrador->setStrength(0);
+            _vib_state = VIB_STATE_OFF;
+        } else if (elapsed >= _vib_period_ms) {
+            _vib_cycle_ms = now;
+            if (_vib_mode == VIB_MODE_CRESCENDO) {
+                _vib_crescendo_step++;
+                uint32_t steps = _vib_duration_ms / _vib_period_ms;
+                if (steps == 0) steps = 1;
+                uint8_t strength = (uint8_t)((_vib_crescendo_step * _vib_max_strength) / steps);
+                if (strength > _vib_max_strength) strength = _vib_max_strength;
+                _vibrador->setStrength(strength);
+            }
+        }
+    } else if (_vib_state == VIB_STATE_OFF) {
+        if (elapsed >= _vib_period_ms) {
+            _vib_cycle_ms = now;
+            _vibrador->setStrength(_vib_max_strength);
+            _vib_state = VIB_STATE_ON;
+        }
+    }
+}
+
+void NotifyTelemetryTask::stopLed() {
+    _led->setLedState(false);
+    _led_state = LED_STATE_IDLE;
+    _led_active = false;
+}
+
+void NotifyTelemetryTask::updateLedMDE() {
+    if (!_led_active || _led_state == LED_STATE_IDLE) {
+        return;
+    }
+
+    uint32_t now = millis();
+    uint32_t elapsed = now - _led_cycle_ms;
+
+    if (_led_state == LED_STATE_ON) {
+        if (_led_ton_ms < _led_period_ms && elapsed >= _led_ton_ms) {
+            _led->setLedState(false);
+            _led_state = LED_STATE_OFF;
+        } else if (elapsed >= _led_period_ms) {
+            _led_cycle_ms = now;
+        }
+    } else if (_led_state == LED_STATE_OFF) {
+        if (elapsed >= _led_period_ms) {
+            _led_cycle_ms = now;
+            _led->setLedState(true);
+            _led_state = LED_STATE_ON;
+        }
+    }
 }

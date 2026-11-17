@@ -19,7 +19,6 @@ void SystemTask::init() {
         DEBUG_PRINT((int)stat);
         DEBUG_PRINTLN(" - Memoria insuficiente)");
     }
-    setOffWristTimer(true);
 }
 
 bool SystemTask::sendMsg(AppMessage* msg) {
@@ -64,32 +63,66 @@ void SystemTask::onOffWristTick() {
     notifyTask<SystemTask>(CMD_PROBE_OFF_WRIST, TASK_SYSTEM, PRIORITY_LOW);
 }
 
-enum TestState {
-    WAIT_MOTION,
-    WAIT_STILLgit 
-};
-
 void SystemTask::run() {
     AppMessage msg;
+    _bhi260 = BHI260Driver::getInstance();
+    _btn_rst = BtnRst::getInstance();
+    _btn_interfaz = BtnInterfaz::getInstance();
+    _motion_repo = MotionRepository::getInstance();
+    _no_motion_repo = NoMotionRepository::getInstance();
+    CommLinkTask& comm_task = CommLinkTask::getInstance();
     
-    DEBUG_PRINTLN("Tarea Sys iniciada - MODO EVENTOS Y MDE BHI");
+    DEBUG_PRINTLN("Tarea Sys iniciada - MODO RESET INICIAL");
 
-    // Descomentar las siguientes lineas para arrancar el envio ciclico
-    setKeepAliveTimer(true);
-    setMetricsTimer(true);
+    // Estado inicial en Reset: sin timers ni adquisición BHI
+    _sys_ui_state = STATE_SYS_RESET;
+    _prev_sys_ui_state = STATE_SYS_RESET;
+    _flag_ble_connected = comm_task.isAuthenticated();
+    _bhi260->setActive(false);
+    setKeepAliveTimer(false);
+    setMetricsTimer(false);
+    setOffWristTimer(false);
+    notifyTask<NotifyTelemetryTask>(NotifyTelemetryTask::CMD_LED_STOP);
+    notifyTask<NotifyTelemetryTask>(NotifyTelemetryTask::CMD_VIBRATOR_STOP);
 
     while (true) {
-        // Timeout condicional: si hay rebote de boton pendiente, iteramos rapido. 
-        // Si no hay nada, dormimos el hilo hasta que caiga un evento RTOS.
-        uint32_t timeout = (_panic_mde_active || _notif_mde_active) ? 10 : osWaitForever;
+        // Timeout condicional: si algún botón está procesando su MDE, iteramos cada 10ms.
+        // Si no hay nada en curso, dormimos el hilo hasta que caiga un evento RTOS.
+        uint32_t timeout = (_btn_rst->isProcessing() || _btn_interfaz->isProcessing()) ? 10 : osWaitForever;
 
         if (_system_task_queue.receive(&msg, timeout)) {
             switch (msg.event_id) {
-                case CMD_EVALUATE_PANIC_BUTTON:
-                    _panic_mde_active = true;
+                case EVT_BUTTON_IRQ:
+                    // El propio driver ya activó su flag interno en onInterrupt(); este evento solo despierta la tarea
                     break;
-                case CMD_EVALUATE_NOTIF_BUTTON:
-                    _notif_mde_active = true;
+                case EVT_BLE_CONNECTED:
+                    _flag_ble_connected = true;
+                    break;
+                case EVT_BLE_DISCONNECTED:
+                    _flag_ble_connected = false;
+                    break;
+                case EVT_CHARGER_CONNECTED:
+                    _flag_charging_active = true;
+                    _flag_charger_connected_edge = true;
+                    break;
+                case EVT_CHARGER_DISCONNECTED:
+                    _flag_charging_active = false;
+                    _flag_charger_disconnected_edge = true;
+                    break;
+                case EVT_BATTERY_LOW:
+                    _flag_low_battery_active = true;
+                    break;
+                case EVT_BATTERY_OK:
+                    _flag_low_battery_active = false;
+                    break;
+                case EVT_INTERNET_DISCONNECTED:
+                    _flag_no_internet_active = true;
+                    break;
+                case EVT_INTERNET_CONNECTED:
+                    _flag_no_internet_active = false;
+                    break;
+                case EVT_MEDICATION_NOTIF:
+                    _flag_medication_active = true;
                     break;
                 case EVT_BHI_INTERRUPT:
                     _flag_bhi_irq = true;
@@ -112,20 +145,37 @@ void SystemTask::run() {
             }
         }
 
-        // --- Evaluar Maquina de Estado del BHI ---
-        if (_flag_bhi_irq || _flag_bhi_updated || _flag_imu_processed || _flag_probe_off_wrist) {
-            updateBhiMde();
-        }
-
-        // --- Evaluar Maquinas de Estado de Botones ---
+        // --- 1. Evaluar Maquinas de Estado de Botones (validan internamente su estado activo) ---
         updateButtonsMde();
+
+        // --- 2. Evaluar Maquina de Estado del BHI (valida internamente si está activo y sus flags) ---
+        updateBhiMde();
+
+        // --- 3. Evaluar Maquina de Estado de Control/UI y aplicar acciones si cambió el estado ---
+        updateSystemUiMde();
+        applySystemUiStateActions();
     }
 }
 
 void SystemTask::updateBhiMde() {
+    // Validar desde BHI260Driver si el sensor se encuentra activo
+    if (!_bhi260->isActive()) {
+        _flag_bhi_irq = false;
+        _flag_bhi_updated = false;
+        _flag_imu_processed = false;
+        _flag_probe_off_wrist = false;
+        return;
+    }
+
+    // Validar si hay algun evento pendiente para la MDE del BHI
+    if (!(_flag_bhi_irq || _flag_bhi_updated || _flag_imu_processed || _flag_probe_off_wrist)) {
+        return;
+    }
+
     // --- Evaluacion Universal de Caida Reportada por AlarmsEventsTask ---
     if (_flag_imu_processed && (_last_imu_flags & FLAG_FALL_DETECTED)) {
-        DEBUG_PRINTLN("[SystemTask] *** ALARMA: CAIDA DETECTADA (Notificando a CommLink) ***");
+        DEBUG_PRINTLN("[SystemTask] *** ALARMA: CAIDA DETECTADA ***");
+        _flag_fall_active = true;
         uint8_t alarm_flags = (_last_imu_flags & FLAG_IS_WAKEUP) ? PRE_FALL_PROCESSED_FLAG : 0;
         notifyTask<CommLinkTask>(CommLinkTask::CMD_TX_FALL_SENSORS);
         notifyTask<CommLinkTask>(CommLinkTask::CMD_TX_ALARM, TASK_SYSTEM, PRIORITY_NORMAL, alarm_flags);
@@ -143,7 +193,7 @@ void SystemTask::updateBhiMde() {
                 _bhi_mde_state = WAKEUP_WAIT_FIRST_FIFO_UPDATE;
             } else if (_flag_probe_off_wrist) {
                 DEBUG_PRINTLN("[BHI_MDE] Sondeo Off-Wrist. IDLE_SLEEP -> OFF_WRIST_WAIT_FIFO_UPDATE");
-                BHI260Driver::getInstance()->enableNonWakeupFIFO();
+                _bhi260->enableNonWakeupFIFO();
                 notifyTask<AlarmsEventsTask>(AlarmsEventsTask::UPDATE_BUFFER_BHI);
                 _bhi_mde_state = OFF_WRIST_WAIT_FIFO_UPDATE;
             }
@@ -154,7 +204,7 @@ void SystemTask::updateBhiMde() {
         // ====================================================================
         case WAKEUP_WAIT_FIRST_FIFO_UPDATE:
             if (_flag_bhi_updated) {
-                if (MotionRepository::getInstance()->hasEventOccurred()) {
+                if (_motion_repo->hasEventOccurred()) {
                     DEBUG_PRINTLN("[BHI_MDE] Movimiento detectado! Activating sensors...");
                     if (_is_device_off_wrist) {
                         DEBUG_PRINTLN("[BHI_MDE] Dispositivo vuelto a colocar (wakeup). Notificando...");
@@ -164,14 +214,14 @@ void SystemTask::updateBhiMde() {
                     _off_wrist_consecutive_count = 0;
 
                     // Activar non wakeup fifo
-                    BHI260Driver::getInstance()->enableNonWakeupFIFO();
+                    _bhi260->enableNonWakeupFIFO();
                     
                     // Limpiar flags
-                    MotionRepository::getInstance()->clearEventFlag();
-                    NoMotionRepository::getInstance()->clearEventFlag();
+                    _motion_repo->clearEventFlag();
+                    _no_motion_repo->clearEventFlag();
                     
                     // Reactivar gesto de no movimiento
-                    NoMotionRepository::getInstance()->begin(1.0f, 0);
+                    _no_motion_repo->begin(1.0f, 0);
                     
                     // Enviar update de nuevo inmediatamente
                     notifyTask<AlarmsEventsTask>(AlarmsEventsTask::UPDATE_BUFFER_BHI);
@@ -211,20 +261,16 @@ void SystemTask::updateBhiMde() {
 
         case REGIME_WAIT_FIFO_UPDATE:
             if (_flag_bhi_updated) {
-                if (NoMotionRepository::getInstance()->hasEventOccurred()) {
+                if (_no_motion_repo->hasEventOccurred()) {
                     DEBUG_PRINTLN("[BHI_MDE] No-Movimiento BHI detectado. Iniciando pase a SLEEP...");
                     // Reactivar gesto de movimiento para despertar a futuro
-                    MotionRepository::getInstance()->clearEventFlag();
-                    MotionRepository::getInstance()->begin(1.0f, 0);
+                    _motion_repo->clearEventFlag();
+                    _motion_repo->begin(1.0f, 0);
 
-                    NoMotionRepository::getInstance()->clearEventFlag();
+                    _no_motion_repo->clearEventFlag();
                     _bhi_disconnect_counter = 0;
                     _bhi_mde_state = SLEEP_WAIT_VERIFICATION_IRQ;
                 } else {
-                    // Si CommLinkTask demoró en transmitir más tiempo que la ventana de impacto
-                    // (IMPACT_WINDOW_SIZE / FREQ_IMU), la FIFO acumuló muestras durante la espera.
-                    // Para no omitir eventos ocurridos al inicio del buffer durante ese retardo,
-                    // se despacha CMD_PROCESS_IMU_WAKEUP (evalúa ventana inicial + central) en vez de solo la central.
                     if (_flag_process_full_buffer) {
                         DEBUG_PRINTLN("[BHI_MDE] Procesando buffer completo debido a retardo en TX");
                         notifyTask<AlarmsEventsTask>(AlarmsEventsTask::CMD_PROCESS_IMU_WAKEUP);
@@ -255,8 +301,6 @@ void SystemTask::updateBhiMde() {
 
         case SLEEP_WAIT_FIFO_UPDATE:
             if (_flag_bhi_updated) {
-                // Validar siempre si hubo caída durante la desconexión. Si hubo retardo en TX previo,
-                // se procesa el buffer completo (pre-fall + central) para no perder eventos rezagados.
                 if (_flag_process_full_buffer) {
                     DEBUG_PRINTLN("[BHI_MDE] Procesando buffer completo en desconexion debido a retardo en TX");
                     notifyTask<AlarmsEventsTask>(AlarmsEventsTask::CMD_PROCESS_IMU_WAKEUP);
@@ -280,16 +324,16 @@ void SystemTask::updateBhiMde() {
                     if (_bhi_disconnect_counter >= NUM_PROCESS_POST_NOMOTION) {
                         DEBUG_PRINTLN("[BHI_MDE] Desconexion completada. Entrando en Hibernacion (IDLE_SLEEP)");
                         // Entrar en hibernacion
-                        BHI260Driver::getInstance()->disableNonWakeupFIFO();
+                        _bhi260->disableNonWakeupFIFO();
                         _bhi_mde_state = STATE_IDLE_SLEEP;
                     } else {
                         _bhi_mde_state = SLEEP_WAIT_VERIFICATION_IRQ;
                     }
                 } else {
                     DEBUG_PRINTLN("[BHI_MDE] Movimiento detectado por magnitud! Abortando dormida -> REGIME_WAIT_FIFO_IRQ");
-                    MotionRepository::getInstance()->clearEventFlag();
-                    NoMotionRepository::getInstance()->clearEventFlag();
-                    NoMotionRepository::getInstance()->begin(1.0f, 0);
+                    _motion_repo->clearEventFlag();
+                    _no_motion_repo->clearEventFlag();
+                    _no_motion_repo->begin(1.0f, 0);
                     _bhi_disconnect_counter = 0;
                     _bhi_mde_state = REGIME_WAIT_FIFO_IRQ;
                 }
@@ -301,16 +345,16 @@ void SystemTask::updateBhiMde() {
         // ====================================================================
         case OFF_WRIST_WAIT_FIFO_UPDATE:
             if (_flag_bhi_updated) {
-                if (MotionRepository::getInstance()->hasEventOccurred()) {
+                if (_motion_repo->hasEventOccurred()) {
                     DEBUG_PRINTLN("[BHI_MDE] Movimiento detectado! Abortando sondeo Off-Wrist -> REGIME_WAIT_FIFO_IRQ");
                     if (_is_device_off_wrist) {
                         DEBUG_PRINTLN("[BHI_MDE] Dispositivo vuelto a colocar. Notificando...");
                         notifyTask<CommLinkTask>(CommLinkTask::CMD_TX_WARNING, TASK_SYSTEM, PRIORITY_NORMAL, WARN_DEVICE_ON_WRIST);
                         _is_device_off_wrist = false;
                     }
-                    MotionRepository::getInstance()->clearEventFlag();
-                    NoMotionRepository::getInstance()->clearEventFlag();
-                    NoMotionRepository::getInstance()->begin(1.0f, 0);
+                    _motion_repo->clearEventFlag();
+                    _no_motion_repo->clearEventFlag();
+                    _no_motion_repo->begin(1.0f, 0);
                     _off_wrist_consecutive_count = 0;
                     _bhi_mde_state = REGIME_WAIT_FIFO_IRQ;
                 } else {
@@ -336,7 +380,7 @@ void SystemTask::updateBhiMde() {
                             _is_device_off_wrist = true;
                         }
                     }
-                    BHI260Driver::getInstance()->disableNonWakeupFIFO();
+                    _bhi260->disableNonWakeupFIFO();
                     _bhi_mde_state = STATE_IDLE_SLEEP;
                 } else {
                     DEBUG_PRINTLN("[BHI_MDE] Movimiento detectado en sondeo Off-Wrist -> REGIME_WAIT_FIFO_IRQ");
@@ -345,9 +389,9 @@ void SystemTask::updateBhiMde() {
                         notifyTask<CommLinkTask>(CommLinkTask::CMD_TX_WARNING, TASK_SYSTEM, PRIORITY_NORMAL, WARN_DEVICE_ON_WRIST);
                         _is_device_off_wrist = false;
                     }
-                    MotionRepository::getInstance()->clearEventFlag();
-                    NoMotionRepository::getInstance()->clearEventFlag();
-                    NoMotionRepository::getInstance()->begin(1.0f, 0);
+                    _motion_repo->clearEventFlag();
+                    _no_motion_repo->clearEventFlag();
+                    _no_motion_repo->begin(1.0f, 0);
                     _off_wrist_consecutive_count = 0;
                     _bhi_mde_state = REGIME_WAIT_FIFO_IRQ;
                 }
@@ -363,41 +407,266 @@ void SystemTask::updateBhiMde() {
 }
 
 void SystemTask::updateButtonsMde() {
-    // --- Evaluar Maquina de Estado del Boton de Panico ---
-    if (_panic_mde_active) {
-        PanicButton* panicBtn = PanicButton::getInstance();
-        panicBtn->updateMDE();
+    _btn_rst->updateMDE();
+    _btn_interfaz->updateMDE();
+}
 
-        if (panicBtn->getPressed()) {
-            DEBUG_PRINTLN("[SystemTask] PANIC BUTTON - Flanco Detectado!");
-            notifyTask<NotifyTelemetryTask>(NotifyTelemetryTask::CMD_VIBRATOR_INTERMITTENT, TASK_SYSTEM, PRIORITY_NORMAL, VIB_DURATION_4S);
-            // TODO notificar boton Presionado y no envio de sensores. Nota Quiza es una buena idea pasar los datos para procesarlos.
-            notifyTask<CommLinkTask>(CommLinkTask::CMD_TX_FALL_SENSORS);
-            notifyTask<CommLinkTask>(CommLinkTask::CMD_TX_ALARM, TASK_SYSTEM, PRIORITY_NORMAL, 0);
-            notifyTask<CommLinkTask>(CommLinkTask::CMD_TX_PANIC_BTN_PRESS);
-        }
+void SystemTask::updateSystemUiMde() {
+    bool btn_rst_long = _btn_rst->getLongPressed();
+    bool btn_interfaz_short = _btn_interfaz->getShortPressed();
+    bool btn_interfaz_long = _btn_interfaz->getLongPressed();
 
-        if (panicBtn->isIdle()) {
-            _panic_mde_active = false;
-        }
+    // Fuera de Reset, la presión larga de btnInterfaz activa el evento de Pánico y notifica a CommLink
+    if (_sys_ui_state != STATE_SYS_RESET && btn_interfaz_long) {
+        _flag_panic_active = true;
+        notifyTask<CommLinkTask>(CommLinkTask::CMD_TX_FALL_SENSORS);
+        notifyTask<CommLinkTask>(CommLinkTask::CMD_TX_ALARM, TASK_SYSTEM, PRIORITY_NORMAL, 0);
+        notifyTask<CommLinkTask>(CommLinkTask::CMD_TX_PANIC_BTN_PRESS);
     }
 
-    // --- Evaluar Maquina de Estado del Boton de Notificacion ---
-    if (_notif_mde_active) {
-        NotifButton* notifBtn = NotifButton::getInstance();
-        notifBtn->updateMDE();
+    // Fuera de Reset, los flancos de conexión/desconexión del cargador generan vibración corta continua
+    if (_sys_ui_state != STATE_SYS_RESET && (_flag_charger_connected_edge || _flag_charger_disconnected_edge)) {
+        notifyTask<NotifyTelemetryTask>(NotifyTelemetryTask::CMD_VIBRATOR_CONTINUOUS, TASK_SYSTEM, PRIORITY_NORMAL, VIB_DURATION_2S);
+    }
+    _flag_charger_connected_edge = false;
+    _flag_charger_disconnected_edge = false;
 
-        if (notifBtn->getPressed()) {
-            DEBUG_PRINTLN("[SystemTask] NOTIF BUTTON - Flanco Detectado!");
-            notifyTask<NotifyTelemetryTask>(NotifyTelemetryTask::CMD_VIBRATOR_CONTINUOUS, TASK_SYSTEM, PRIORITY_NORMAL, VIB_DURATION_2S);
-            notifyTask<CommLinkTask>(CommLinkTask::CMD_TX_FALL_SENSORS);
-            notifyTask<CommLinkTask>(CommLinkTask::CMD_TX_ALARM, TASK_SYSTEM, PRIORITY_NORMAL, 0);
-            notifyTask<CommLinkTask>(CommLinkTask::CMD_TX_NOTIF_BTN_PRESS);
-        }
+    switch (_sys_ui_state) {
+        case STATE_SYS_RESET:
+            if (!btn_rst_long)           { break; }
+            if (!_flag_ble_connected)    { _sys_ui_state = STATE_SYS_BLE_DISCONNECTED; break; }
+            _sys_ui_state = STATE_SYS_CONNECTED;
+            break;
 
-        if (notifBtn->isIdle()) {
-            _notif_mde_active = false;
-        }
+        case STATE_SYS_BLE_DISCONNECTED:
+            if (btn_rst_long)            { _sys_ui_state = STATE_SYS_RESET;            break; }
+            if (!_flag_ble_connected)    { break; }
+            if (_flag_panic_active)      { _sys_ui_state = STATE_SYS_PANIC;            break; }
+            if (_flag_fall_active)       { _sys_ui_state = STATE_SYS_FALL;             break; }
+            if (_flag_medication_active) { _sys_ui_state = STATE_SYS_MEDICATION;       break; }
+            if (_flag_charging_active)   { _sys_ui_state = STATE_SYS_CHARGING;         break; }
+            if (_flag_no_internet_active){ _sys_ui_state = STATE_SYS_NO_INTERNET;      break; }
+            if (_flag_low_battery_active){ _sys_ui_state = STATE_SYS_LOW_BATTERY;      break; }
+            _sys_ui_state = STATE_SYS_CONNECTED;
+            break;
+
+        case STATE_SYS_PANIC:
+            // En Pánico no se permite resetear el dispositivo
+            (void)btn_rst_long;
+            if (!_flag_ble_connected)    { _sys_ui_state = STATE_SYS_BLE_DISCONNECTED; break; }
+            if (!btn_interfaz_short)     { break; }
+            _flag_panic_active = false;
+            if (_flag_fall_active)       { _sys_ui_state = STATE_SYS_FALL;             break; }
+            if (_flag_medication_active) { _sys_ui_state = STATE_SYS_MEDICATION;       break; }
+            if (_flag_charging_active)   { _sys_ui_state = STATE_SYS_CHARGING;         break; }
+            if (_flag_no_internet_active){ _sys_ui_state = STATE_SYS_NO_INTERNET;      break; }
+            if (_flag_low_battery_active){ _sys_ui_state = STATE_SYS_LOW_BATTERY;      break; }
+            _sys_ui_state = STATE_SYS_CONNECTED;
+            break;
+
+        case STATE_SYS_FALL:
+            // En Caída no se permite resetear el dispositivo
+            (void)btn_rst_long;
+            if (!_flag_ble_connected)    { _sys_ui_state = STATE_SYS_BLE_DISCONNECTED; break; }
+            if (_flag_panic_active)      { _sys_ui_state = STATE_SYS_PANIC;            break; }
+            if (!btn_interfaz_short)     { break; }
+            _flag_fall_active = false;
+            if (_flag_medication_active) { _sys_ui_state = STATE_SYS_MEDICATION;       break; }
+            if (_flag_charging_active)   { _sys_ui_state = STATE_SYS_CHARGING;         break; }
+            if (_flag_no_internet_active){ _sys_ui_state = STATE_SYS_NO_INTERNET;      break; }
+            if (_flag_low_battery_active){ _sys_ui_state = STATE_SYS_LOW_BATTERY;      break; }
+            _sys_ui_state = STATE_SYS_CONNECTED;
+            break;
+
+        case STATE_SYS_MEDICATION:
+            if (btn_rst_long)            { _sys_ui_state = STATE_SYS_RESET;            break; }
+            if (!_flag_ble_connected)    { _sys_ui_state = STATE_SYS_BLE_DISCONNECTED; break; }
+            if (_flag_panic_active)      { _sys_ui_state = STATE_SYS_PANIC;            break; }
+            if (_flag_fall_active)       { _sys_ui_state = STATE_SYS_FALL;             break; }
+            if (!btn_interfaz_short)     { break; }
+            _flag_medication_active = false;
+            if (_flag_charging_active)   { _sys_ui_state = STATE_SYS_CHARGING;         break; }
+            if (_flag_no_internet_active){ _sys_ui_state = STATE_SYS_NO_INTERNET;      break; }
+            if (_flag_low_battery_active){ _sys_ui_state = STATE_SYS_LOW_BATTERY;      break; }
+            _sys_ui_state = STATE_SYS_CONNECTED;
+            break;
+
+        case STATE_SYS_CHARGING:
+            if (btn_rst_long)            { _sys_ui_state = STATE_SYS_RESET;            break; }
+            if (!_flag_ble_connected)    { _sys_ui_state = STATE_SYS_BLE_DISCONNECTED; break; }
+            if (_flag_panic_active)      { _sys_ui_state = STATE_SYS_PANIC;            break; }
+            if (_flag_fall_active)       { _sys_ui_state = STATE_SYS_FALL;             break; }
+            if (_flag_medication_active) { _sys_ui_state = STATE_SYS_MEDICATION;       break; }
+            if (_flag_charging_active)   { break; }
+            if (_flag_no_internet_active){ _sys_ui_state = STATE_SYS_NO_INTERNET;      break; }
+            if (_flag_low_battery_active){ _sys_ui_state = STATE_SYS_LOW_BATTERY;      break; }
+            _sys_ui_state = STATE_SYS_CONNECTED;
+            break;
+
+        case STATE_SYS_NO_INTERNET:
+            if (btn_rst_long)            { _sys_ui_state = STATE_SYS_RESET;            break; }
+            if (!_flag_ble_connected)    { _sys_ui_state = STATE_SYS_BLE_DISCONNECTED; break; }
+            if (_flag_panic_active)      { _sys_ui_state = STATE_SYS_PANIC;            break; }
+            if (_flag_fall_active)       { _sys_ui_state = STATE_SYS_FALL;             break; }
+            if (_flag_medication_active) { _sys_ui_state = STATE_SYS_MEDICATION;       break; }
+            if (_flag_charging_active)   { _sys_ui_state = STATE_SYS_CHARGING;         break; }
+            if (_flag_no_internet_active){ break; }
+            if (_flag_low_battery_active){ _sys_ui_state = STATE_SYS_LOW_BATTERY;      break; }
+            _sys_ui_state = STATE_SYS_CONNECTED;
+            break;
+
+        case STATE_SYS_LOW_BATTERY:
+            if (btn_rst_long)            { _sys_ui_state = STATE_SYS_RESET;            break; }
+            if (!_flag_ble_connected)    { _sys_ui_state = STATE_SYS_BLE_DISCONNECTED; break; }
+            if (_flag_panic_active)      { _sys_ui_state = STATE_SYS_PANIC;            break; }
+            if (_flag_fall_active)       { _sys_ui_state = STATE_SYS_FALL;             break; }
+            if (_flag_medication_active) { _sys_ui_state = STATE_SYS_MEDICATION;       break; }
+            if (_flag_charging_active)   { _sys_ui_state = STATE_SYS_CHARGING;         break; }
+            if (_flag_no_internet_active){ _sys_ui_state = STATE_SYS_NO_INTERNET;      break; }
+            if (_flag_low_battery_active){ break; }
+            _sys_ui_state = STATE_SYS_CONNECTED;
+            break;
+
+        case STATE_SYS_CONNECTED:
+            if (btn_rst_long)            { _sys_ui_state = STATE_SYS_RESET;            break; }
+            if (!_flag_ble_connected)    { _sys_ui_state = STATE_SYS_BLE_DISCONNECTED; break; }
+            if (_flag_panic_active)      { _sys_ui_state = STATE_SYS_PANIC;            break; }
+            if (_flag_fall_active)       { _sys_ui_state = STATE_SYS_FALL;             break; }
+            if (_flag_medication_active) { _sys_ui_state = STATE_SYS_MEDICATION;       break; }
+            if (_flag_charging_active)   { _sys_ui_state = STATE_SYS_CHARGING;         break; }
+            if (_flag_no_internet_active){ _sys_ui_state = STATE_SYS_NO_INTERNET;      break; }
+            if (_flag_low_battery_active){ _sys_ui_state = STATE_SYS_LOW_BATTERY;      break; }
+            break;
+    }
+}
+
+void SystemTask::applySystemUiStateActions() {
+    if (_sys_ui_state == _prev_sys_ui_state) {
+        return;
+    }
+
+    // Si salimos de Pánico, Caída o Medicación, detenemos la vibración en curso
+    if (_prev_sys_ui_state == STATE_SYS_PANIC ||
+        _prev_sys_ui_state == STATE_SYS_FALL ||
+        _prev_sys_ui_state == STATE_SYS_MEDICATION) {
+        notifyTask<NotifyTelemetryTask>(NotifyTelemetryTask::CMD_VIBRATOR_STOP);
+    }
+
+    _prev_sys_ui_state = _sys_ui_state;
+
+    switch (_sys_ui_state) {
+        case STATE_SYS_RESET:
+            _bhi260->setActive(false);
+            setKeepAliveTimer(false);
+            setMetricsTimer(false);
+            setOffWristTimer(false);
+            notifyTask<NotifyTelemetryTask>(NotifyTelemetryTask::CMD_LED_STOP);
+            notifyTask<NotifyTelemetryTask>(NotifyTelemetryTask::CMD_VIBRATOR_STOP);
+            break;
+
+        case STATE_SYS_BLE_DISCONNECTED:
+            _bhi260->setActive(false);
+            setKeepAliveTimer(false);
+            setMetricsTimer(false);
+            setOffWristTimer(false);
+            notifyTask<NotifyTelemetryTask>(
+                NotifyTelemetryTask::CMD_LED_NOTIFY,
+                TASK_SYSTEM,
+                PRIORITY_NORMAL,
+                LED_COLOR_BLUE | LED_MODE_BLINK | LED_ON_300MS | LED_PERIOD_10S
+            );
+            break;
+
+        case STATE_SYS_PANIC:
+        case STATE_SYS_FALL:
+            _bhi260->setActive(true);
+            setKeepAliveTimer(true);
+            setMetricsTimer(true);
+            setOffWristTimer(true);
+            notifyTask<NotifyTelemetryTask>(
+                NotifyTelemetryTask::CMD_LED_NOTIFY,
+                TASK_SYSTEM,
+                PRIORITY_NORMAL,
+                LED_COLOR_WHITE | LED_MODE_BLINK | LED_ON_300MS | LED_PERIOD_1S
+            );
+            notifyTask<NotifyTelemetryTask>(
+                NotifyTelemetryTask::CMD_VIBRATOR_INTERMITTENT,
+                TASK_SYSTEM,
+                PRIORITY_NORMAL,
+                VIB_DURATION_2S
+            );
+            break;
+
+        case STATE_SYS_MEDICATION:
+            _bhi260->setActive(true);
+            setKeepAliveTimer(true);
+            setMetricsTimer(true);
+            setOffWristTimer(true);
+            notifyTask<NotifyTelemetryTask>(
+                NotifyTelemetryTask::CMD_LED_NOTIFY,
+                TASK_SYSTEM,
+                PRIORITY_NORMAL,
+                LED_COLOR_YELLOW | LED_MODE_SOLID
+            );
+            notifyTask<NotifyTelemetryTask>(
+                NotifyTelemetryTask::CMD_VIBRATOR_INTERMITTENT,
+                TASK_SYSTEM,
+                PRIORITY_NORMAL,
+                VIB_DURATION_7S
+            );
+            break;
+
+        case STATE_SYS_CHARGING:
+            _bhi260->setActive(false);
+            setKeepAliveTimer(true);
+            setMetricsTimer(true);
+            setOffWristTimer(false);
+            notifyTask<NotifyTelemetryTask>(
+                NotifyTelemetryTask::CMD_LED_NOTIFY,
+                TASK_SYSTEM,
+                PRIORITY_NORMAL,
+                LED_COLOR_WHITE | LED_MODE_SOLID
+            );
+            break;
+
+        case STATE_SYS_NO_INTERNET:
+            _bhi260->setActive(true);
+            setKeepAliveTimer(true);
+            setMetricsTimer(true);
+            setOffWristTimer(true);
+            notifyTask<NotifyTelemetryTask>(
+                NotifyTelemetryTask::CMD_LED_NOTIFY,
+                TASK_SYSTEM,
+                PRIORITY_NORMAL,
+                LED_COLOR_RED | LED_MODE_BLINK | LED_ON_300MS | LED_PERIOD_1MIN
+            );
+            break;
+
+        case STATE_SYS_LOW_BATTERY:
+            _bhi260->setActive(true);
+            setKeepAliveTimer(true);
+            setMetricsTimer(false);
+            setOffWristTimer(true);
+            notifyTask<NotifyTelemetryTask>(
+                NotifyTelemetryTask::CMD_LED_NOTIFY,
+                TASK_SYSTEM,
+                PRIORITY_NORMAL,
+                LED_COLOR_RED | LED_MODE_BLINK | LED_ON_300MS | LED_PERIOD_10S
+            );
+            break;
+
+        case STATE_SYS_CONNECTED:
+            _bhi260->setActive(true);
+            setKeepAliveTimer(true);
+            setMetricsTimer(true);
+            setOffWristTimer(true);
+            notifyTask<NotifyTelemetryTask>(
+                NotifyTelemetryTask::CMD_LED_NOTIFY,
+                TASK_SYSTEM,
+                PRIORITY_NORMAL,
+                LED_COLOR_GREEN | LED_MODE_BLINK | LED_ON_300MS | LED_PERIOD_1MIN
+            );
+            break;
     }
 }
 
