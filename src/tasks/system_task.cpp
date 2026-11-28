@@ -49,6 +49,47 @@ void SystemTask::setOffWristTimer(bool enable) {
     }
 }
 
+void SystemTask::setBhiActive(bool enable) {
+    if (!enable) {
+        _bhi260->disableInterrupt();
+        _bhi260->setActive(false);
+        _bhi_mde_state = STATE_IDLE_SLEEP;
+        _bhi_disconnect_counter = 0;
+        _flag_bhi_irq = false;
+        _flag_bhi_updated = false;
+        _flag_imu_processed = false;
+        _flag_probe_off_wrist = false;
+        return;
+    }
+
+    // Si ya estaba activo (ej. cambio entre estados activos), no reiniciamos la MDE del BHI
+    if (_bhi260->isActive()) {
+        return;
+    }
+
+    // Transicion inactivo -> activo: destrabar INT, re-armar gesto de movimiento y reiniciar MDE en IDLE_SLEEP
+    _bhi260->disableInterrupt();
+    _bhi260->disableNonWakeupFIFO();
+
+    _motion_repo->clearEventFlag();
+    _no_motion_repo->clearEventFlag();
+    _motion_repo->begin(1.0f, 0);
+
+    _bhi260->flushFIFOs();
+    _motion_repo->clearEventFlag();
+    _no_motion_repo->clearEventFlag();
+
+    _bhi_mde_state = STATE_IDLE_SLEEP;
+    _bhi_disconnect_counter = 0;
+    _flag_bhi_irq = false;
+    _flag_bhi_updated = false;
+    _flag_imu_processed = false;
+    _flag_probe_off_wrist = false;
+
+    _bhi260->setActive(true);
+    _bhi260->enableInterrupt();
+}
+
 void SystemTask::onKeepAliveTick() {
     // Desde la ISR del Ticker, metemos el evento a CommLinkTask
     notifyTask<CommLinkTask>(CommLinkTask::CMD_TX_KEEP_ALIVE, TASK_SYSTEM, PRIORITY_LOW);
@@ -61,6 +102,21 @@ void SystemTask::onMetricsTick() {
 
 void SystemTask::onOffWristTick() {
     notifyTask<SystemTask>(CMD_PROBE_OFF_WRIST, TASK_SYSTEM, PRIORITY_LOW);
+}
+
+static const char* sysUiStateToString(uint8_t state) {
+    switch (state) {
+        case 0: return "STATE_SYS_RESET";
+        case 1: return "STATE_SYS_BLE_DISCONNECTED";
+        case 2: return "STATE_SYS_PANIC";
+        case 3: return "STATE_SYS_FALL";
+        case 4: return "STATE_SYS_MEDICATION";
+        case 5: return "STATE_SYS_CHARGING";
+        case 6: return "STATE_SYS_NO_INTERNET";
+        case 7: return "STATE_SYS_LOW_BATTERY";
+        case 8: return "STATE_SYS_CONNECTED";
+        default: return "UNKNOWN";
+    }
 }
 
 void SystemTask::run() {
@@ -78,17 +134,19 @@ void SystemTask::run() {
     _sys_ui_state = STATE_SYS_RESET;
     _prev_sys_ui_state = STATE_SYS_RESET;
     _flag_ble_connected = comm_task.isAuthenticated();
-    _bhi260->setActive(false);
+    setBhiActive(false);
     setKeepAliveTimer(false);
     setMetricsTimer(false);
     setOffWristTimer(false);
     notifyTask<NotifyTelemetryTask>(NotifyTelemetryTask::CMD_LED_STOP);
     notifyTask<NotifyTelemetryTask>(NotifyTelemetryTask::CMD_VIBRATOR_STOP);
 
+    unsigned long last_mde_print_ms = millis();
+
     while (true) {
         // Timeout condicional: si algún botón está procesando su MDE, iteramos cada 10ms.
-        // Si no hay nada en curso, dormimos el hilo hasta que caiga un evento RTOS.
-        uint32_t timeout = (_btn_rst->isProcessing() || _btn_interfaz->isProcessing()) ? 10 : osWaitForever;
+        // Si no hay nada en curso, despertamos cada 1000ms para el print de debug de la MDE.
+        uint32_t timeout = (_btn_rst->isProcessing() || _btn_interfaz->isProcessing()) ? 10 : 1000;
 
         if (_system_task_queue.receive(&msg, timeout)) {
             switch (msg.event_id) {
@@ -102,7 +160,11 @@ void SystemTask::run() {
                     _flag_ble_connected = false;
                     break;
                 case EVT_CHARGER_CONNECTED:
+#ifdef DEBUG
+                    _flag_charging_active = false;
+#else
                     _flag_charging_active = true;
+#endif
                     _flag_charger_connected_edge = true;
                     break;
                 case EVT_CHARGER_DISCONNECTED:
@@ -154,6 +216,13 @@ void SystemTask::run() {
         // --- 3. Evaluar Maquina de Estado de Control/UI y aplicar acciones si cambió el estado ---
         updateSystemUiMde();
         applySystemUiStateActions();
+
+        // --- 4. Debug: Imprimir estado de la MDE cada 1 segundo ---
+        if ((millis() - last_mde_print_ms) >= 1000) {
+            last_mde_print_ms = millis();
+            DEBUG_PRINT("[SystemTask] Estado MDE: ");
+            DEBUG_PRINTLN(sysUiStateToString(_sys_ui_state));
+        }
     }
 }
 
@@ -556,7 +625,7 @@ void SystemTask::applySystemUiStateActions() {
 
     switch (_sys_ui_state) {
         case STATE_SYS_RESET:
-            _bhi260->setActive(false);
+            setBhiActive(false);
             setKeepAliveTimer(false);
             setMetricsTimer(false);
             setOffWristTimer(false);
@@ -565,7 +634,7 @@ void SystemTask::applySystemUiStateActions() {
             break;
 
         case STATE_SYS_BLE_DISCONNECTED:
-            _bhi260->setActive(false);
+            setBhiActive(false);
             setKeepAliveTimer(false);
             setMetricsTimer(false);
             setOffWristTimer(false);
@@ -579,7 +648,7 @@ void SystemTask::applySystemUiStateActions() {
 
         case STATE_SYS_PANIC:
         case STATE_SYS_FALL:
-            _bhi260->setActive(true);
+            setBhiActive(true);
             setKeepAliveTimer(true);
             setMetricsTimer(true);
             setOffWristTimer(true);
@@ -598,7 +667,7 @@ void SystemTask::applySystemUiStateActions() {
             break;
 
         case STATE_SYS_MEDICATION:
-            _bhi260->setActive(true);
+            setBhiActive(true);
             setKeepAliveTimer(true);
             setMetricsTimer(true);
             setOffWristTimer(true);
@@ -617,7 +686,7 @@ void SystemTask::applySystemUiStateActions() {
             break;
 
         case STATE_SYS_CHARGING:
-            _bhi260->setActive(false);
+            setBhiActive(false);
             setKeepAliveTimer(true);
             setMetricsTimer(true);
             setOffWristTimer(false);
@@ -630,7 +699,7 @@ void SystemTask::applySystemUiStateActions() {
             break;
 
         case STATE_SYS_NO_INTERNET:
-            _bhi260->setActive(true);
+            setBhiActive(true);
             setKeepAliveTimer(true);
             setMetricsTimer(true);
             setOffWristTimer(true);
@@ -643,7 +712,7 @@ void SystemTask::applySystemUiStateActions() {
             break;
 
         case STATE_SYS_LOW_BATTERY:
-            _bhi260->setActive(true);
+            setBhiActive(true);
             setKeepAliveTimer(true);
             setMetricsTimer(false);
             setOffWristTimer(true);
@@ -656,7 +725,7 @@ void SystemTask::applySystemUiStateActions() {
             break;
 
         case STATE_SYS_CONNECTED:
-            _bhi260->setActive(true);
+            setBhiActive(true);
             setKeepAliveTimer(true);
             setMetricsTimer(true);
             setOffWristTimer(true);

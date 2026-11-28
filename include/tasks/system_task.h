@@ -42,6 +42,7 @@ private:
     
     void setKeepAliveTimer(bool enable);
     void setMetricsTimer(bool enable);
+    void setBhiActive(bool enable);
     
     // --- Variables para la MDE del BHI260 ---
     enum BhiMdeState {

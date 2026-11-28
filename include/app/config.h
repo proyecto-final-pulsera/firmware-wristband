@@ -1,7 +1,7 @@
 #pragma once
 
 // Descomentar para utilizar comunicación Serial en lugar de BLE
-#define USE_SERIAL_COMM
+// #define USE_SERIAL_COMM
 
 // Frecuencia de muestreo del IMU (en Hz)
 #ifndef FREQ_IMU
@@ -9,7 +9,7 @@
 #endif
 
 // Latencia del buffer de hardware del IMU (en milisegundos, 2 segundos)
-#define LATENCIA_IMU 2000
+#define LATENCIA_IMU 3000//2000 
 
 // Longitud de los buffers de sensores (en segundos)
 #ifndef LEN_BUFFER_IMU_SEG
@@ -30,7 +30,7 @@
 #define PRESSURE_FIFO_SIZE (FREQ_PRESSURE * LEN_BUFFER_PRESSURE_SEG)
 
 // Tamaño de la ventana donde se procesa la posible caida.
-#define IMPACT_WINDOW_SIZE 200 // 4 segundos a 50 Hz
+#define IMPACT_WINDOW_SIZE 300 // 200 // 4 segundos a 50 Hz
 
 // Duracion de la ventana de impacto (en segundos) para umbral de retardo en envios
 #define IMPACT_WINDOW_TIME_SEC ((float)IMPACT_WINDOW_SIZE / (float)FREQ_IMU)
@@ -45,23 +45,26 @@
 #define EMA_FILTER_SHIFT 3 // 2^3 = 8 -> alpha = 1/8
 
 // Valor umbral maximo a partir del cual se consigera que hubo caida libre.
-#define THRESHOLD_FREE_FALL  2600// 2300 // 2000 //1500  // Valor provisorio
+#define THRESHOLD_FREE_FALL  2700 // 2300 // 2000 //1500  // Valor provisorio
 
 // Valor umbral minimo a partir del cual se considera que hubo un impacto.
 #define THRESHOLD_IMPACT 8000// 6500 // 7000     // Valor provisorio
 
+// Valor umbral minimo a partir del cual se considera que hubo un impacto fuerte (deteccion directa sin freefall).
+#define THRESHOLD_IMPACT_HIGH 12000 // Valor provisorio
+
 // --- Umbrales para Detección de Reposo e Inmovilidad (MAD sobre magnitudes) ---
 #define THRESHOLD_NO_MOVEMENT_LOW   80.0f   // LSB de MAD: persona quieta (sueño / reposo relativo)
-#define THRESHOLD_NO_MOVEMENT_HIGH  3.0f   // LSB de MAD: reposo estricto (mesa / dispositivo quitado)
+#define THRESHOLD_NO_MOVEMENT_HIGH  4.0f   // LSB de MAD: reposo estricto (mesa / dispositivo quitado)
 
 // numero de veces que se procesa el buffer recibido de IMU luego de recibir un evento de "No caida".
-#define NUM_PROCESS_POST_NOMOTION 20
+#define NUM_PROCESS_POST_NOMOTION 5
 
 // =============================================================================
 // --- Configuración de Autenticación BLE (Zero Flash Writes) ---
 // =============================================================================
 #ifndef BRACELET_UID
-#define BRACELET_UID "SB-001" // TODO Definir el UID del equipo.
+#define BRACELET_UID "SB-3557" // TODO Definir el UID del equipo.
 #endif
 
 #define BLE_AUTH_TIMEOUT_MS   10000 // 10 segundos para completar autenticacion
@@ -70,7 +73,7 @@
 // =============================================================================
 // --- Configuración de Control de Dispositivo Quitado (Off-Wrist) ---
 // =============================================================================
-#define OFF_WRIST_PROBE_INTERVAL_SEC  60
+#define OFF_WRIST_PROBE_INTERVAL_SEC  3600
 #define OFF_WRIST_CONSECUTIVE_TARGET  5
 
 // Umbral de batería baja (en porcentaje)

@@ -79,6 +79,7 @@ protected:
     #define FLAG_NO_MOVEMENT_HIGH   FLAG_NO_MOVEMENT_HIGHT
     #define FLAG_FALL_DETECTED      0x10
     #define FLAG_IS_WAKEUP          0x20
+    #define FLAG_IMPACT_HIGH        0x40
 
     // Funcion auxiliar para evaluar la ventana sobre el vector de magnitudes provisto
     uint8_t evaluateWindow(const uint16_t* magnitudes, uint16_t len);

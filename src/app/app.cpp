@@ -158,4 +158,5 @@ void App::init() {
     btnInterfaz->enableInterrupt();
     comm->attachRxInterrupt(); // Attachea la ISR al evento de Rx por BLE a nivel FW
     DEBUG_PRINTLN("[App Init] Inicializacion del sistema completada");
+    DEBUG_PRINTLN(BHI260Driver::getInstance()->hasSensor(SENSOR_ID_ANY_MOTION_WU));
 }

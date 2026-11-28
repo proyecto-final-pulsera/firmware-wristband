@@ -2,8 +2,8 @@
 #include <Arduino.h>
 #include <mbed.h>
 
-#define RST_BUTTON_PIN          10
-#define INTERFAZ_BUTTON_PIN     11
+#define RST_BUTTON_PIN          11
+#define INTERFAZ_BUTTON_PIN     10
 
 // Compatibilidad con nombres anteriores
 #define PANIC_BUTTON_PIN        RST_BUTTON_PIN

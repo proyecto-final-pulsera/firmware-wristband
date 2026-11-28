@@ -38,13 +38,17 @@ void BHI260Driver::configureSensor(SensorConfigurationPacket& config) {
 }
 
 void BHI260Driver::flushFIFOs() {
-    // Lee la FIFO internamente
-    updateFifoData();
-    // Descarta todos los paquetes decodificados
-    while (availableSensorData()) {
-        SensorDataPacket dummy;
-        readSensorData(dummy);
-    }
+    // Vacía repetidamente hasta que el pin INT baje a LOW (evita quedar trabado en HIGH)
+    uint8_t max_attempts = 5;
+    do {
+        // Lee la FIFO internamente
+        updateFifoData();
+        // Descarta todos los paquetes decodificados
+        while (availableSensorData()) {
+            SensorDataPacket dummy;
+            readSensorData(dummy);
+        }
+    } while (_interruptPin != 0xFFFFFFFF && digitalRead(_interruptPin) == HIGH && --max_attempts > 0);
 }
 
 void BHI260Driver::disableNonWakeupFIFO() {

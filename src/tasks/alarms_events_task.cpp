@@ -114,9 +114,15 @@ uint8_t AlarmsEventsTask::evaluateWindow(const uint16_t* magnitudes, uint16_t le
         if (media_ema > THRESHOLD_IMPACT) {
             flags |= FLAG_IMPACT;
         }
+
+        // 3b. Evaluar Impacto Fuerte (detección directa sin caída libre)
+        if (media_ema > THRESHOLD_IMPACT_HIGH) {
+            flags |= FLAG_IMPACT_HIGH;
+        }
         
         // Retorno prioritario si ya se detectó la secuencia completa de caída
-        if ((flags & (FLAG_FREE_FALL | FLAG_IMPACT)) == (FLAG_FREE_FALL | FLAG_IMPACT)) {
+        if (((flags & (FLAG_FREE_FALL | FLAG_IMPACT)) == (FLAG_FREE_FALL | FLAG_IMPACT)) ||
+            (flags & FLAG_IMPACT_HIGH)) {
             flags |= FLAG_FALL_DETECTED;
             return flags;
         }
@@ -130,7 +136,8 @@ uint8_t AlarmsEventsTask::evaluateWindow(const uint16_t* magnitudes, uint16_t le
         flags |= FLAG_NO_MOVEMENT_LOW;
     }
 
-    if ((flags & (FLAG_FREE_FALL | FLAG_IMPACT)) == (FLAG_FREE_FALL | FLAG_IMPACT)) {
+    if (((flags & (FLAG_FREE_FALL | FLAG_IMPACT)) == (FLAG_FREE_FALL | FLAG_IMPACT)) ||
+        (flags & FLAG_IMPACT_HIGH)) {
         flags |= FLAG_FALL_DETECTED;
     }
 
