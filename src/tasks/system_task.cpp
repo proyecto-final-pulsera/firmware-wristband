@@ -172,6 +172,10 @@ void SystemTask::run() {
                 case EVT_MEDICATION_NOTIF:
                     _flag_medication_active = true;
                     break;
+                case EVT_FALL_DETECTED:
+                    DEBUG_PRINTLN("[SystemTask] *** ALARMA: CAIDA DETECTADA (RX) ***");
+                    _flag_fall_active = true;
+                    break;
                 case EVT_BHI_INTERRUPT:
                     _flag_bhi_irq = true;
                     break;
@@ -222,8 +226,7 @@ void SystemTask::updateBhiMde() {
 
     // --- Evaluacion Universal de Caida Reportada por AlarmsEventsTask ---
     if (_flag_imu_processed && (_last_imu_flags & FLAG_FALL_DETECTED)) {
-        DEBUG_PRINTLN("[SystemTask] *** ALARMA: CAIDA DETECTADA ***");
-        _flag_fall_active = true;
+        DEBUG_PRINTLN("[SystemTask] Posible caida detectada por IMU -> Enviando buffers y alarma");
         uint8_t alarm_flags = (_last_imu_flags & FLAG_IS_WAKEUP) ? PRE_FALL_PROCESSED_FLAG : 0;
         notifyTask<CommLinkTask>(CommLinkTask::CMD_TX_FALL_SENSORS);
         notifyTask<CommLinkTask>(CommLinkTask::CMD_TX_ALARM, TASK_SYSTEM, PRIORITY_NORMAL, alarm_flags);

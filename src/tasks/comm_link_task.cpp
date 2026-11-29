@@ -249,6 +249,10 @@ void CommLinkTask::handleRxPacket(CommDriver* comm) {
             }
             break;
         }
+        case MSG_FALL_DETECTED: {
+            notifyTask<SystemTask>(SystemTask::EVT_FALL_DETECTED);
+            break;
+        }
         default: {
             DEBUG_PRINT("[CommLinkTask] MsgType RX no manejado: 0x");
             DEBUG_PRINTLN(_rx_packet.type, HEX);

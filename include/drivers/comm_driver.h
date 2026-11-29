@@ -22,7 +22,8 @@ enum MsgType : uint8_t {
     MSG_AUTH            = 0x0B, // Handshake de autenticacion con UID
     MSG_NOTIF_BTN_PRESS = 0x0C, // Boton de notificacion presionado
     MSG_MEDICATION_NOTIF= 0x0D, // Notificacion de medicacion recibida
-    MSG_SERVIDOR_STATUS = 0x0E  // Estado de conexion al servidor/internet (0=desconectado, 1=conectado)
+    MSG_SERVIDOR_STATUS = 0x0E, // Estado de conexion al servidor/internet (0=desconectado, 1=conectado)
+    MSG_FALL_DETECTED   = 0x0F  // Confirmacion de caida detectada desde servidor/app
 };
 
 // =============================================================================
