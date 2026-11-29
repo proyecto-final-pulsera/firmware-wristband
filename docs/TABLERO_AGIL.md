@@ -4,23 +4,31 @@ Este archivo servirá como nuestra memoria y hoja de ruta compartida (sprint bac
 
 ## Sprint Actual
 
-- [ ] **1. Reducción del flujo de buffers a 12 segundos y adaptación del pipeline**
+- [ ] **Persistencia del estado de inicialización en Flash externa**
+  * **Descripción:** Guardar en Flash externa mediante `kvstore_global_api` (`FlashRepository`) el estado de inicialización de la pulsera (`RESET` / `ACTIVE`) para que, ante una desenergización por batería, el dispositivo recuerde si ya estaba iniciado y no vuelva a `STATE_SYS_RESET`.
+  * **Criterio de aceptación:** Al desenergizar y volver a encender una pulsera en estado `ACTIVE`, `SystemTask` restaura su estado operativo (`STATE_SYS_BLE_DISCONNECTED`) sin requerir una nueva activación manual; al cargar un firmware nuevo o incrementar la versión de configuración, inicia por defecto en `STATE_SYS_RESET`.
+
+- [ ] **Control de potencia de BLE según demora de mensajes**
+  * **Descripción:** Permitir ajustar dinámicamente la potencia de transmisión BLE en función de la demora registrada en el envío de mensajes.
+  * **Criterio de aceptación:** El sistema adapta la potencia TX BLE cuando se detectan demoras en la transmisión para optimizar alcance/confiabilidad y consumo energético.
+
+- [X] **1. Reducción del flujo de buffers a 12 segundos y adaptación del pipeline**
   * **Descripción:** Modificar el flujo de los buffers para reducir su tamaño total a 12 segundos de retención. Ajustar los buffers de procesamiento, la latencia de los sensores y la geometría de ventanas.
   * **Criterio de aceptación:** El sistema debe detectar caídas mediante los métodos actuales con la nueva geometría de buffers (12s total, ventana de impacto de 6s y solapamiento del 50%) y ser capaz de transmitir el paquete completo de sensores por puerto serie sin desbordamientos ni corrupción.
   * **Subtareas:**
-    - [ ] Configuración: Ajustar `LEN_BUFFER_IMU_SEG = 12` (600 muestras) y `LEN_BUFFER_PRESSURE_SEG = 12` (192 muestras) en `config.h`.
-    - [ ] Pipeline: Verificar `START_IMPACT_WINDOW_INDEX = 150` y alineación con lotes de latencia de 3s (150 muestras).
-    - [ ] Lógica de WAKEUP y buffer inicial en `AlarmsEventsTask` / `SystemTask`.
-    - [ ] Validación: Probar detección de caídas y transmisión serie con `serial_recorder.py` / capturas.
+    - [X] Configuración: Ajustar `LEN_BUFFER_IMU_SEG = 12` (600 muestras) y `LEN_BUFFER_PRESSURE_SEG = 12` (192 muestras) en `config.h`.
+    - [X] Pipeline: Verificar `START_IMPACT_WINDOW_INDEX = 150` y alineación con lotes de latencia de 3s (150 muestras).
+    - [X] Lógica de WAKEUP y buffer inicial en `AlarmsEventsTask` / `SystemTask`.
+    - [X] Validación: Probar detección de caídas y transmisión serie con `serial_recorder.py` / capturas.
 
-- [ ] **2. Procesamiento de "Movimiento Detectado" para control de apagado / hibernación**
+- [X] **2. Procesamiento de "Movimiento Detectado" para control de apagado / hibernación**
   * **Descripción:** Implementar en software un procesamiento de detección de movimiento mínimo sobre los datos del acelerómetro. Resolver el apagado accidental del dispositivo cuando el usuario realiza movimientos lentos o breves que los sensores virtuales de Bosch no capturan.
   * **Criterio de aceptación:** El sistema debe ser capaz de apagarse (entrar en hibernación / deshabilitar FIFO non-wakeup) únicamente cuando no se detecte ningún movimiento durante un período de tiempo continuo, y mantenerse activo si existe al menos un movimiento mínimo del usuario.
   * **Subtareas:**
-    - [ ] Algoritmo: Implementar cálculo de variación/actividad de aceleración entera (sin float) en `AlarmsEventsTask`.
-    - [ ] Calibración: Definir umbral de movimiento mínimo (`THRESHOLD_MOTION`) basado en el piso de ruido de los datos capturados.
-    - [ ] Integración MDE: Integrar el resultado con la máquina de estados de `SystemTask` para gobernar el temporizador/contador de desconexión y reposo.
-    - [ ] Validación: Probar en banco que movimientos leves/lentos reinicien el timeout y que la quietud prolongada apague la FIFO ordenadamente.
+    - [X] Algoritmo: Implementar cálculo de variación/actividad de aceleración entera (sin float) en `AlarmsEventsTask`.
+    - [X] Calibración: Definir umbral de movimiento mínimo (`THRESHOLD_MOTION`) basado en el piso de ruido de los datos capturados.
+    - [X] Integración MDE: Integrar el resultado con la máquina de estados de `SystemTask` para gobernar el temporizador/contador de desconexión y reposo.
+    - [X] Validación: Probar en banco que movimientos leves/lentos reinicien el timeout y que la quietud prolongada apague la FIFO ordenadamente.
 
 ### Sprint 6 (HW Pulsera y Notificaciones)
 
@@ -135,7 +143,7 @@ A continuación, se listan las tareas planificadas para el desarrollo del driver
 * **Criterio de aceptación:** Dataset preliminar capturado mediante el script de Python.
 * **Estado:** Cubierto (122 capturas reales en `tools/capturas/`).
 
-### Detección de dispositivo puesto (Off-Wrist Detection) [Pendiente]
+### Detección de dispositivo puesto (Off-Wrist Detection) [X] - CUBIERTO
 
 * **Tiempo estimado:** 4 horas
 * **Descripción:** Comprobar si la pulsera está puesta utilizando los algoritmos y features ya integrados internamente en la IMU.
@@ -144,12 +152,6 @@ A continuación, se listan las tareas planificadas para el desarrollo del driver
 ### Análisis de Métricas Extras (Actividad y Sueño) [Pendiente]
 
 * **Descripción:** Estudiar la viabilidad y el mecanismo óptimo para calcular métricas avanzadas de usuario (sedentarismo, tiempo en movimiento, etc.).
-
-### 12. Detección de intención de re-emparejamiento
-
-* **Tiempo estimado:** 2 horas
-* **Descripción:** Implementar el método de llamado (ej. mantener botón presionado) para detectar la intención de re-emparejamiento y generar el reseteo del sistema. Nota: Se deja el hook/espacio; el manejo del stack BLE lo implementará otra persona.
-* **Criterio de aceptación:** La acción física accede correctamente a la función base y resetea el sistema.
 
 ---
 
@@ -196,7 +198,7 @@ Estas tareas representan los grandes bloques de trabajo (Epics) que deberán ser
   Implementar matriz de rotación matemática.
   Aplicar TDD (Test Driven Development): crear tests unitarios con vectores de entrada/salida conocidos antes de integrarlo al pipeline.
 
-### Épica 6: Integración del Stack BLE [EN DESARROLLO]
+### Épica 6: Integración del Stack BLE [X] - RESUELTA
 
 * **Alcance:** Firmware / App.
 * **Objetivo:** Implementar la comunicación Bluetooth Low Energy completa entre la pulsera y el teléfono/gateway.
@@ -209,7 +211,7 @@ Estas tareas representan los grandes bloques de trabajo (Epics) que deberán ser
 
 ---
 
-### Épica 7: Definición y Gestión del Emparejamiento
+### Épica 7: Definición y Gestión del Emparejamiento [X] - RESUELTA
 
 * **Alcance:** Firmware / App / Seguridad.
 * **Objetivo:** Establecer el método completo de emparejamiento, reconfiguración y asociación de la pulsera.
