@@ -104,21 +104,6 @@ void SystemTask::onOffWristTick() {
     notifyTask<SystemTask>(CMD_PROBE_OFF_WRIST, TASK_SYSTEM, PRIORITY_LOW);
 }
 
-static const char* sysUiStateToString(uint8_t state) {
-    switch (state) {
-        case 0: return "STATE_SYS_RESET";
-        case 1: return "STATE_SYS_BLE_DISCONNECTED";
-        case 2: return "STATE_SYS_PANIC";
-        case 3: return "STATE_SYS_FALL";
-        case 4: return "STATE_SYS_MEDICATION";
-        case 5: return "STATE_SYS_CHARGING";
-        case 6: return "STATE_SYS_NO_INTERNET";
-        case 7: return "STATE_SYS_LOW_BATTERY";
-        case 8: return "STATE_SYS_CONNECTED";
-        default: return "UNKNOWN";
-    }
-}
-
 void SystemTask::run() {
     AppMessage msg;
     _bhi260 = BHI260Driver::getInstance();
@@ -141,12 +126,10 @@ void SystemTask::run() {
     notifyTask<NotifyTelemetryTask>(NotifyTelemetryTask::CMD_LED_STOP);
     notifyTask<NotifyTelemetryTask>(NotifyTelemetryTask::CMD_VIBRATOR_STOP);
 
-    unsigned long last_mde_print_ms = millis();
-
     while (true) {
         // Timeout condicional: si algún botón está procesando su MDE, iteramos cada 10ms.
-        // Si no hay nada en curso, despertamos cada 1000ms para el print de debug de la MDE.
-        uint32_t timeout = (_btn_rst->isProcessing() || _btn_interfaz->isProcessing()) ? 10 : 1000;
+        // Si no hay nada en curso, bloqueamos indefinidamente hasta que llegue un evento.
+        uint32_t timeout = (_btn_rst->isProcessing() || _btn_interfaz->isProcessing()) ? 10 : osWaitForever;
 
         if (_system_task_queue.receive(&msg, timeout)) {
             switch (msg.event_id) {
@@ -160,7 +143,7 @@ void SystemTask::run() {
                     _flag_ble_connected = false;
                     break;
                 case EVT_CHARGER_CONNECTED:
-#ifdef DEBUG
+#if defined(DEBUG) || defined(DISABLE_CHARGING_STATE)
                     _flag_charging_active = false;
 #else
                     _flag_charging_active = true;
@@ -216,13 +199,6 @@ void SystemTask::run() {
         // --- 3. Evaluar Maquina de Estado de Control/UI y aplicar acciones si cambió el estado ---
         updateSystemUiMde();
         applySystemUiStateActions();
-
-        // --- 4. Debug: Imprimir estado de la MDE cada 1 segundo ---
-        if ((millis() - last_mde_print_ms) >= 1000) {
-            last_mde_print_ms = millis();
-            DEBUG_PRINT("[SystemTask] Estado MDE: ");
-            DEBUG_PRINTLN(sysUiStateToString(_sys_ui_state));
-        }
     }
 }
 

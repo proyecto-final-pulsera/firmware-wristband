@@ -3,6 +3,9 @@
 // Descomentar para utilizar comunicación Serial en lugar de BLE
 // #define USE_SERIAL_COMM
 
+// Descomentar para impedir que el sistema entre en STATE_SYS_CHARGING (útil al alimentar por USB)
+#define DISABLE_CHARGING_STATE
+
 // Frecuencia de muestreo del IMU (en Hz)
 #ifndef FREQ_IMU
 #define FREQ_IMU 50
@@ -51,14 +54,14 @@
 #define THRESHOLD_IMPACT 8000// 6500 // 7000     // Valor provisorio
 
 // Valor umbral minimo a partir del cual se considera que hubo un impacto fuerte (deteccion directa sin freefall).
-#define THRESHOLD_IMPACT_HIGH 12000 // Valor provisorio
+#define THRESHOLD_IMPACT_HIGH 15000 // Valor provisorio
 
 // --- Umbrales para Detección de Reposo e Inmovilidad (MAD sobre magnitudes) ---
 #define THRESHOLD_NO_MOVEMENT_LOW   80.0f   // LSB de MAD: persona quieta (sueño / reposo relativo)
 #define THRESHOLD_NO_MOVEMENT_HIGH  4.0f   // LSB de MAD: reposo estricto (mesa / dispositivo quitado)
 
 // numero de veces que se procesa el buffer recibido de IMU luego de recibir un evento de "No caida".
-#define NUM_PROCESS_POST_NOMOTION 5
+#define NUM_PROCESS_POST_NOMOTION 100
 
 // =============================================================================
 // --- Configuración de Autenticación BLE (Zero Flash Writes) ---
@@ -77,7 +80,7 @@
 #define OFF_WRIST_CONSECUTIVE_TARGET  5
 
 // Umbral de batería baja (en porcentaje)
-#define LOW_BATTERY_THRESHOLD_PERCENT 20
+#define LOW_BATTERY_THRESHOLD_PERCENT 36
 
 enum WarningId : uint8_t {
     WARN_DEVICE_OFF_WRIST   = 0x01,

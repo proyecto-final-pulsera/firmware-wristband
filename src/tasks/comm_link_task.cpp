@@ -124,6 +124,7 @@ void CommLinkTask::handleTxCommand(const AppMessage& msg, CommDriver* comm) {
             if (imuBuf != nullptr && imuCount > 0) {
                 if (comm->sendPayload(MSG_IMU_BUFFER, (const uint8_t*)imuBuf, imuCount * sizeof(DataXYZ))) {
                     _imu_repo->fifoFlushUnprotected();
+                    // _imu_repo->rewind(FREQ_IMU * 3);
                 }
             }
             _imu_repo->unlock();
@@ -134,6 +135,7 @@ void CommLinkTask::handleTxCommand(const AppMessage& msg, CommDriver* comm) {
             if (presBuf != nullptr && presCount > 0) {
                 if (comm->sendPayload(MSG_PRESSURE_BUFFER, (const uint8_t*)presBuf, presCount * sizeof(float))) {
                     _pres_repo->fifoFlushUnprotected();
+                    // _pres_repo->rewind(FREQ_PRESSURE * 3);
                 }
             }
             _pres_repo->unlock();
@@ -206,27 +208,42 @@ void CommLinkTask::handleRxPacket(CommDriver* comm) {
 
     DEBUG_PRINTLN("[CommLinkTask] Paquete RX Recibido");
 
-    if (_rx_packet.type == MSG_AUTH) {
-        handleAuthPacket(_rx_packet.payload, _rx_packet.length, comm);
-        return;
-    }
-
-    if (!comm->isAuthenticated()) {
+    if (_rx_packet.type != MSG_AUTH && !comm->isAuthenticated()) {
         DEBUG_PRINTLN("[CommLinkTask] ALERTA: Paquete descartado (Dispositivo no autenticado)");
         return;
     }
 
-    if (_rx_packet.type == MSG_ACK && _rx_packet.length >= 2) {
-        MsgType ackedMsg = static_cast<MsgType>(_rx_packet.payload[0]);
-        uint8_t status   = _rx_packet.payload[1];
-        handleAck(ackedMsg, status);
-    } else if (_rx_packet.type == MSG_MEDICATION_NOTIF) {
-        notifyTask<SystemTask>(SystemTask::EVT_MEDICATION_NOTIF);
-    } else if (_rx_packet.type == MSG_SERVIDOR_STATUS && _rx_packet.length >= 1) {
-        if (_rx_packet.payload[0] == 0x00) {
-            notifyTask<SystemTask>(SystemTask::EVT_INTERNET_DISCONNECTED);
-        } else {
-            notifyTask<SystemTask>(SystemTask::EVT_INTERNET_CONNECTED);
+    switch (_rx_packet.type) {
+        case MSG_AUTH: {
+            handleAuthPacket(_rx_packet.payload, _rx_packet.length, comm);
+            break;
+        }
+        case MSG_ACK: {
+            if (_rx_packet.length >= 2) {
+                MsgType ackedMsg = static_cast<MsgType>(_rx_packet.payload[0]);
+                uint8_t status   = _rx_packet.payload[1];
+                handleAck(ackedMsg, status);
+            }
+            break;
+        }
+        case MSG_MEDICATION_NOTIF: {
+            notifyTask<SystemTask>(SystemTask::EVT_MEDICATION_NOTIF);
+            break;
+        }
+        case MSG_SERVIDOR_STATUS: {
+            if (_rx_packet.length >= 1) {
+                if (_rx_packet.payload[0] == 0x00) {
+                    notifyTask<SystemTask>(SystemTask::EVT_INTERNET_DISCONNECTED);
+                } else {
+                    notifyTask<SystemTask>(SystemTask::EVT_INTERNET_CONNECTED);
+                }
+            }
+            break;
+        }
+        default: {
+            DEBUG_PRINT("[CommLinkTask] MsgType RX no manejado: 0x");
+            DEBUG_PRINTLN(_rx_packet.type, HEX);
+            break;
         }
     }
 }
