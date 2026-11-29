@@ -44,16 +44,41 @@ void BatteryDriver::ping() {
     nicla::_pmic.getFastChargeControlRegister();
 }
 
+// Estructura de puntos de calibración (VBMON retornado por PMIC vs SoC real)
+struct SocPoint {
+    uint8_t vbmon_pct; // % retornado por nicla::getBatteryVoltagePercentage()
+    uint8_t real_soc;  // % útil para mostrar al usuario
+};
+static const SocPoint SOC_TABLE[] = {
+    { 100, 100 }, // 4.20V -> 100%
+    {  96,  85 }, // 4.03V ->  85%
+    {  92,  60 }, // 3.86V ->  60%
+    {  89,  35 }, // 3.74V ->  35%
+    {  86,  15 }, // 3.61V ->  15%
+    {  84,   0 }  // 3.53V ->   0%
+};
+static const size_t SOC_TABLE_SIZE = sizeof(SOC_TABLE) / sizeof(SOC_TABLE[0]);
+
 uint8_t BatteryDriver::getBatteryCharge() {
-    // Obtenemos el porcentaje de tensión (puede retornar -1 si falla, por lo que casteamos con precaución)
-    int8_t percentage = nicla::getBatteryVoltagePercentage();
+    int8_t raw_pct = nicla::getBatteryVoltagePercentage();
     
-    // Si hubo un error o valor inválido, retornamos 0
-    if (percentage < 0) {
-        return 0;
+    // Si hay error en I2C o valor anómalo
+    if (raw_pct <= 0) return 0;
+    // Saturación por extremos
+    if (raw_pct >= SOC_TABLE[0].vbmon_pct) return 100;
+    if (raw_pct <= SOC_TABLE[SOC_TABLE_SIZE - 1].vbmon_pct) return 0;
+    // Interpolación lineal por tramos (Piecewise Linear)
+    for (size_t i = 0; i < SOC_TABLE_SIZE - 1; i++) {
+        if (raw_pct <= SOC_TABLE[i].vbmon_pct && raw_pct >= SOC_TABLE[i + 1].vbmon_pct) {
+            uint8_t v_high = SOC_TABLE[i].vbmon_pct;
+            uint8_t v_low  = SOC_TABLE[i + 1].vbmon_pct;
+            uint8_t s_high = SOC_TABLE[i].real_soc;
+            uint8_t s_low  = SOC_TABLE[i + 1].real_soc;
+            // SoC = s_low + (raw - v_low) * (s_high - s_low) / (v_high - v_low)
+            return s_low + ((raw_pct - v_low) * (s_high - s_low)) / (v_high - v_low);
+        }
     }
-    
-    return static_cast<uint8_t>(percentage);
+    return 0;
 }
 
 OperatingStatus BatteryDriver::getOperatingStatus() {

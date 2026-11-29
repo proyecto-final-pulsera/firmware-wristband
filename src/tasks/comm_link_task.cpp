@@ -118,6 +118,10 @@ void CommLinkTask::handleTxCommand(const AppMessage& msg, CommDriver* comm) {
             break;
         }
         case CMD_TX_FALL_SENSORS: {
+            // Aviso que inicia la transmision de los buffers para enviar al servidor
+            comm->sendPayload(MSG_FALL_SENSORS, nullptr, 0);
+
+            // Buffer de Acelerometro
             _imu_repo->lock();
             uint16_t imuCount = 0;
             const DataXYZ* imuBuf = _imu_repo->getLinearBufferUnprotected(&imuCount);
@@ -128,7 +132,8 @@ void CommLinkTask::handleTxCommand(const AppMessage& msg, CommDriver* comm) {
                 }
             }
             _imu_repo->unlock();
-
+            
+            // Buffer de Presion
             _pres_repo->lock();
             uint16_t presCount = 0;
             const float* presBuf = _pres_repo->getLinearBufferUnprotected(&presCount);
@@ -172,7 +177,11 @@ void CommLinkTask::handleTxCommand(const AppMessage& msg, CommDriver* comm) {
             break;
         }
         case CMD_TX_KEEP_ALIVE: {
-            comm->sendPayload(MSG_KEEP_ALIVE, nullptr, 0);
+            if (msg.payload_ptr != nullptr && msg.payload_len > 0) {
+                comm->sendPayload(MSG_KEEP_ALIVE, (uint8_t*)msg.payload_ptr, msg.payload_len);
+            }else{
+                comm->sendPayload(MSG_KEEP_ALIVE, nullptr, 0);
+            }
             break;
         }
         case CMD_TX_PANIC_BTN_PRESS: {
@@ -263,6 +272,9 @@ void CommLinkTask::handleAuthPacket(const uint8_t* payload, uint16_t length, Com
         _auth_attempts = 0;
         _auth_timer_start_ms = 0;
         notifyTask<SystemTask>(SystemTask::EVT_BLE_CONNECTED);
+
+        uint8_t _warning_flag = 0x02;
+        comm->sendPayload(MSG_WARNING, &_warning_flag, sizeof(uint8_t)); // Envio para que el estado inicial en la app sea "colocada"
 
         uint8_t ack_payload[2] = { static_cast<uint8_t>(MSG_AUTH), 0x00 };
         comm->sendPayload(MSG_ACK, ack_payload, sizeof(ack_payload));
