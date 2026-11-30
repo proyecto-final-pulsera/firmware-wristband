@@ -214,7 +214,7 @@ void CommLinkTask::handleRxPacket(CommDriver* comm) {
     if (!comm->processRxData(&_rx_packet)) {
         return;
     }
-
+    
     DEBUG_PRINTLN("[CommLinkTask] Paquete RX Recibido");
 
     if (_rx_packet.type != MSG_AUTH && !comm->isAuthenticated()) {
@@ -237,20 +237,36 @@ void CommLinkTask::handleRxPacket(CommDriver* comm) {
         }
         case MSG_MEDICATION_NOTIF: {
             notifyTask<SystemTask>(SystemTask::EVT_MEDICATION_NOTIF);
+            DEBUG_PRINTLN("[CommLinkTask] MSG_MEDICATION_NOTIF recibido.");
+
+            uint8_t ack_payload[2] = { static_cast<uint8_t>(MSG_MEDICATION_NOTIF), 0x00 };
+            comm->sendPayload(MSG_ACK, ack_payload, sizeof(ack_payload));
             break;
         }
         case MSG_SERVIDOR_STATUS: {
             if (_rx_packet.length >= 1) {
                 if (_rx_packet.payload[0] == 0x00) {
+                    DEBUG_PRINTLN("[CommLinkTask] MSG_SERVIDOR_STATUS recibido. Estado: disconnected.");
                     notifyTask<SystemTask>(SystemTask::EVT_INTERNET_DISCONNECTED);
                 } else {
+                    DEBUG_PRINTLN("[CommLinkTask] MSG_SERVIDOR_STATUS recibido. Estado: connected.");
                     notifyTask<SystemTask>(SystemTask::EVT_INTERNET_CONNECTED);
                 }
+
+                uint8_t ack_payload[2] = { static_cast<uint8_t>(MSG_SERVIDOR_STATUS), 0x00 };
+                comm->sendPayload(MSG_ACK, ack_payload, sizeof(ack_payload));
+            } else {
+                uint8_t ack_payload[2] = { static_cast<uint8_t>(MSG_SERVIDOR_STATUS), 0x01 };
+                comm->sendPayload(MSG_ACK, ack_payload, sizeof(ack_payload));
             }
             break;
         }
         case MSG_FALL_DETECTED: {
+            DEBUG_PRINTLN("[CommLinkTask] MSG_FALL_DETECTED recibido.");
             notifyTask<SystemTask>(SystemTask::EVT_FALL_DETECTED);
+
+            uint8_t ack_payload[2] = { static_cast<uint8_t>(MSG_FALL_DETECTED), 0x00 };
+            comm->sendPayload(MSG_ACK, ack_payload, sizeof(ack_payload));
             break;
         }
         default: {
