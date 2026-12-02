@@ -19,8 +19,8 @@ PressureRepository::~PressureRepository() {
 
 void PressureRepository::setData(SensorDataPacket &data) {
     float parsedData;
-    // SENSOR_ID_BARO uses P24BITUNSIGNED and scaleFactor 0.0078
-    DataParser::parseData(data, parsedData, 0.0078f, P24BITUNSIGNED);
+    // PhysBMP390SPI (FW custom) entrega hPa * 128; 1/128 convierte directo a hPa
+    DataParser::parseData(data, parsedData, (1.0f / 128.0f), P24BITUNSIGNED);
     
     _lastData = parsedData;
     push(parsedData);

@@ -19,6 +19,14 @@ ImuRepository::~ImuRepository() {
     // Destructor
 }
 
+bool ImuRepository::begin(float rate, uint32_t latency) {
+    if (!SensorClass::begin(rate, latency)) {
+        return false;
+    }
+    setRange(8); // configuro rango dinamico en (8G)
+    return true;
+}
+
 void ImuRepository::setData(SensorDataPacket &data) {
     // Parseamos el paquete nativo a un DataXYZ
     DataXYZ parsedData;

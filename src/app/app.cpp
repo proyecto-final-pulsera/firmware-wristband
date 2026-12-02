@@ -126,7 +126,27 @@ void App::init() {
     DEBUG_PRINTLN("[App Init] Inicializando repositorios");
 
     ImuRepository::getInstance()->begin((float)FREQ_IMU, LATENCIA_IMU);
+    {
+        const SensorConfig imuCfg = ImuRepository::getInstance()->getConfiguration();
+        DEBUG_PRINT("[App Init] Accel -> Freq (Hz): ");
+        DEBUG_PRINT(imuCfg.sample_rate);
+        DEBUG_PRINT(" | Sensibilidad: ");
+        DEBUG_PRINT(imuCfg.sensitivity);
+        DEBUG_PRINT(" | Rango: ");
+        DEBUG_PRINTLN(imuCfg.range);
+    }
+
     PressureRepository::getInstance()->begin((float)FREQ_PRESSURE, (uint32_t)-1);
+    {
+        const SensorConfig pressCfg = PressureRepository::getInstance()->getConfiguration();
+        DEBUG_PRINT("[App Init] Presion -> Freq (Hz): ");
+        DEBUG_PRINT(pressCfg.sample_rate);
+        DEBUG_PRINT(" | Sensibilidad: ");
+        DEBUG_PRINT(pressCfg.sensitivity);
+        DEBUG_PRINT(" | Rango: ");
+        DEBUG_PRINTLN(pressCfg.range);
+    }
+
     TemperatureRepository::getInstance()->begin(1.0f, (uint32_t)-1);
 
     MotionRepository::getInstance()->begin(1.0f, 0);

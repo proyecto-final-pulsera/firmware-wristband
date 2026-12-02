@@ -55,8 +55,9 @@ void EventRepository::clearEventCount() {
 // ============================================================================
 // Singletons Específicos para Eventos
 // ============================================================================
+#define SENSOR_CUSTOM_MOV 160
 
-MotionRepository::MotionRepository() : EventRepository(160) {}//SENSOR_ID_MOTION_DET (default) // SENSOR_ID_ANY_MOTION_WU (no funciona) // SENSOR_ID_GLANCE_GESTURE (no funciona) // SENSOR_ID_WAKE_GESTURE (probando)
+MotionRepository::MotionRepository() : EventRepository(SENSOR_CUSTOM_MOV) {}//SENSOR_ID_MOTION_DET (default) --- SENSOR_ID_WAKE_GESTURE (probando)
 MotionRepository* MotionRepository::getInstance() {
     static MotionRepository instance;
     return &instance;

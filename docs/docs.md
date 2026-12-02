@@ -403,3 +403,27 @@ Tanto en el firmware (`comm_driver.h`) como en la aplicación móvil (`ble_const
    * Si transcurren 10 segundos desde la conexión sin completar exitosamente el handshake, el firmware fuerza la desconexión para no dejar enlaces abiertos a dispositivos extraños.
 3. **Drenaje Seguro de FIFOs en Desconexión/Espera:**
    * Cuando `_is_authenticated == false`, los comandos de transmisión periódicos (`CMD_TX_IMU_BUFFER`, etc.) ejecutan `fifoFlushUnprotected()` de forma controlada para vaciar los buffers locales sin filtrar paquetes al aire ni saturar la memoria RAM.
+
+---
+
+## 13. Optimización del Cálculo de Módulo en el Firmware Custom del BHI260AP (Wake-Up ID 160)
+
+En el driver virtual custom `VirtCustomSeqCounter` (`Firmware-bhi/BHI-SDK/drivers_custom/VirtCustomSeqCounter/VirtCustomSeqCounter.c`, expuesto como Sensor ID `160` en modo *one-shot wakeup*), el coprocesador ARC del BHI260AP evalúa muestra a muestra si la magnitud del vector de aceleración 3D supera `MAGNITUDE_THRESHOLD` (`4300`) para despertar al host (nRF52832).
+
+### 13.1 De la Variante de Dos Rectas Solapadas a $\alpha = 1, \beta = 1/4$
+
+* **Implementación previa (`approx2DImproved`):** Utilizaba la mejora de dos rectas solapadas del algoritmo *Alpha max plus beta min* ($\max(z_0, z_1)$, con $z_0 = \max$ y $z_1 = \frac{7}{8}\max + \frac{17}{32}\min$). Aunque reduce el error máximo de aproximación (~2.6%), requiere múltiples desplazamientos, sumas/restas y comparaciones adicionales en cada par 2D (`XY` y luego `XYZ`).
+* **Criterio de Diseño:** A diferencia de `AlarmsEventsTask` en el nRF52832 (donde la precisión del módulo sí importa para evaluar umbrales finos de caída libre e impacto), dentro del BHI260AP este cálculo **solo actúa como disparador grueso de Wake-Up** ante movimiento. No se requiere alta precisión numérica, sino minimizar instrucciones por muestra en el lazo continuo del sensor hub.
+* **Optimización aplicada (`approx2D` con $\alpha = 1, \beta = 1/4$):**
+  ```c
+  /* Alpha max plus beta min (alpha = 1, beta = 1/4) */
+  static inline uint32_t approx2D(uint32_t a, uint32_t b)
+  {
+      if (a >= b)
+      {
+          return a + (b >> 2);
+      }
+      return b + (a >> 2);
+  }
+  ```
+* **Impacto:** Cada etapa 2D se resuelve con **1 comparación, 1 desplazamiento (`>> 2`) y 1 suma** (eliminando el cálculo de una segunda recta y la selección `max(z0, z1)`), reduciendo tanto los ciclos por muestra en el núcleo ARC del BHI260AP como el tamaño del binario compilado (`NiclaSenseME_SeqCounter-flash.fw`).
