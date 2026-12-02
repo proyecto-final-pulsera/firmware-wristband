@@ -60,6 +60,7 @@ struct BatteryData {
 
 class NotifyTelemetryTask {
     friend class SystemTask;
+    friend class CommLinkTask;
 
 private:
     NotifyTelemetryTask()

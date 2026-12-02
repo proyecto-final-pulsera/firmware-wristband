@@ -5,6 +5,7 @@
 #include "repositories/event_repository.h"
 #include "drivers/ble_driver.h"
 #include "tasks/system_task.h"
+#include "tasks/notify_telemetry_task.h"
 #include "utils/debug.h"
 
 void CommLinkTask::init() {
@@ -298,6 +299,8 @@ void CommLinkTask::handleAuthPacket(const uint8_t* payload, uint16_t length, Com
 
         uint8_t ack_payload[2] = { static_cast<uint8_t>(MSG_AUTH), 0x00 };
         comm->sendPayload(MSG_ACK, ack_payload, sizeof(ack_payload));
+
+        notifyTask<NotifyTelemetryTask>(NotifyTelemetryTask::CMD_NOTIF_BATTERY_DATA);
     } else {
         _auth_attempts++;
         DEBUG_PRINT("[CommLinkTask] Autenticacion FALLIDA (Intento ");

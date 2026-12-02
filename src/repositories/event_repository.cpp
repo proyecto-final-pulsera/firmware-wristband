@@ -56,7 +56,7 @@ void EventRepository::clearEventCount() {
 // Singletons Específicos para Eventos
 // ============================================================================
 
-MotionRepository::MotionRepository() : EventRepository(SENSOR_ID_MOTION_DET) {}//SENSOR_ID_MOTION_DET (default) // SENSOR_ID_ANY_MOTION_WU (no funciona) // SENSOR_ID_GLANCE_GESTURE (no funciona) // SENSOR_ID_WAKE_GESTURE (probando)
+MotionRepository::MotionRepository() : EventRepository(160) {}//SENSOR_ID_MOTION_DET (default) // SENSOR_ID_ANY_MOTION_WU (no funciona) // SENSOR_ID_GLANCE_GESTURE (no funciona) // SENSOR_ID_WAKE_GESTURE (probando)
 MotionRepository* MotionRepository::getInstance() {
     static MotionRepository instance;
     return &instance;
@@ -68,7 +68,7 @@ NoMotionRepository* NoMotionRepository::getInstance() {
     return &instance;
 }
 
-StepCounterRepository::StepCounterRepository() : EventRepository(53) {} // SENSOR_ID_STEP_COUNTER_WU
+StepCounterRepository::StepCounterRepository() : EventRepository(SENSOR_ID_STC_WU) {} // SENSOR_ID_STEP_COUNTER_WU
 StepCounterRepository* StepCounterRepository::getInstance() {
     static StepCounterRepository instance;
     return &instance;

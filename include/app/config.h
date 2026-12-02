@@ -1,7 +1,7 @@
 #pragma once
 
 // Descomentar para utilizar comunicación Serial en lugar de BLE
-// #define USE_SERIAL_COMM
+#define USE_SERIAL_COMM
 
 // Descomentar para impedir que el sistema entre en STATE_SYS_CHARGING (útil al alimentar por USB)
 #define DISABLE_CHARGING_STATE
@@ -61,7 +61,7 @@
 #define THRESHOLD_NO_MOVEMENT_HIGH  4.0f   // LSB de MAD: reposo estricto (mesa / dispositivo quitado)
 
 // numero de veces que se procesa el buffer recibido de IMU luego de recibir un evento de "No caida".
-#define NUM_PROCESS_POST_NOMOTION 100
+#define NUM_PROCESS_POST_NOMOTION 5
 
 // =============================================================================
 // --- Configuración de Autenticación BLE (Zero Flash Writes) ---
