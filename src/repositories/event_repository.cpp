@@ -1,4 +1,5 @@
 #include "repositories/event_repository.h"
+#include "app/config.h"
 
 EventRepository::EventRepository(uint8_t sensorId)
     : SensorClass(sensorId), 
@@ -55,9 +56,7 @@ void EventRepository::clearEventCount() {
 // ============================================================================
 // Singletons Específicos para Eventos
 // ============================================================================
-#define SENSOR_CUSTOM_MOV 160
-
-MotionRepository::MotionRepository() : EventRepository(SENSOR_CUSTOM_MOV) {}//SENSOR_ID_MOTION_DET (default) --- SENSOR_ID_WAKE_GESTURE (probando)
+MotionRepository::MotionRepository() : EventRepository(SENSOR_ID_CUSTOM_MOTION) {}//SENSOR_ID_MOTION_DET (default) --- SENSOR_ID_WAKE_GESTURE (probando)
 MotionRepository* MotionRepository::getInstance() {
     static MotionRepository instance;
     return &instance;
@@ -73,4 +72,24 @@ StepCounterRepository::StepCounterRepository() : EventRepository(SENSOR_ID_STC_W
 StepCounterRepository* StepCounterRepository::getInstance() {
     static StepCounterRepository instance;
     return &instance;
+}
+
+WristOffRepository::WristOffRepository() : EventRepository(SENSOR_ID_CUSTOM_WRIST_OFF) {}
+WristOffRepository* WristOffRepository::getInstance() {
+    static WristOffRepository instance;
+    return &instance;
+}
+
+void WristOffRepository::setData(SensorDataPacket &data) {
+    _motionCancelled = (data.size >= 1 && data.data[0] != 0);
+    EventRepository::setData(data);
+}
+
+bool WristOffRepository::wasMotionCancelled() const {
+    return _motionCancelled;
+}
+
+void WristOffRepository::clearEventFlag() {
+    _motionCancelled = false;
+    EventRepository::clearEventFlag();
 }

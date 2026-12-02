@@ -79,3 +79,14 @@ public:
 private:
     StepCounterRepository();
 };
+
+class WristOffRepository : public EventRepository {
+public:
+    static WristOffRepository* getInstance();
+    void setData(SensorDataPacket &data) override;
+    bool wasMotionCancelled() const;
+    void clearEventFlag();
+private:
+    WristOffRepository();
+    bool _motionCancelled = false;
+};

@@ -41,12 +41,35 @@ void SystemTask::setMetricsTimer(bool enable) {
     }
 }
 
-void SystemTask::setOffWristTimer(bool enable) {
-    if (enable) {
-        _offWristTicker.attach(mbed::callback(this, &SystemTask::onOffWristTick), std::chrono::seconds(OFF_WRIST_PROBE_INTERVAL_SEC));
-    } else {
-        _offWristTicker.detach();
+bool SystemTask::drainIfIrqHung() {
+    uint32_t pin = _bhi260->getInterruptPin();
+    if (pin != 0xFFFFFFFF && digitalRead(pin) == HIGH) {
+        notifyTask<AlarmsEventsTask>(AlarmsEventsTask::UPDATE_BUFFER_BHI);
+        return true;
     }
+    return false;
+}
+
+void SystemTask::armSleepSensors() {
+    _bhi260->disableInterrupt();
+    _bhi260->disableNonWakeupFIFO();
+
+    _motion_repo->clearEventFlag();
+    _no_motion_repo->clearEventFlag();
+    _wrist_off_repo->clearEventFlag();
+
+    _motion_repo->begin(1.0f, 0);
+    if (!_is_device_off_wrist) {
+        _wrist_off_repo->begin(FREQ_WRIST_OFF_HZ, 0);
+    }
+
+    // Drena META_EVENT_WU generado por el cambio de rate y garantiza INT en LOW
+    _bhi260->flushFIFOs();
+    _motion_repo->clearEventFlag();
+    _no_motion_repo->clearEventFlag();
+    _wrist_off_repo->clearEventFlag();
+
+    _bhi260->enableInterrupt();
 }
 
 void SystemTask::setBhiActive(bool enable) {
@@ -55,10 +78,10 @@ void SystemTask::setBhiActive(bool enable) {
         _bhi260->setActive(false);
         _bhi_mde_state = STATE_IDLE_SLEEP;
         _bhi_disconnect_counter = 0;
+        _off_wrist_consecutive_count = 0;
         _flag_bhi_irq = false;
         _flag_bhi_updated = false;
         _flag_imu_processed = false;
-        _flag_probe_off_wrist = false;
         return;
     }
 
@@ -67,27 +90,17 @@ void SystemTask::setBhiActive(bool enable) {
         return;
     }
 
-    // Transicion inactivo -> activo: destrabar INT, re-armar gesto de movimiento y reiniciar MDE en IDLE_SLEEP
-    _bhi260->disableInterrupt();
-    _bhi260->disableNonWakeupFIFO();
-
-    _motion_repo->clearEventFlag();
-    _no_motion_repo->clearEventFlag();
-    _motion_repo->begin(1.0f, 0);
-
-    _bhi260->flushFIFOs();
-    _motion_repo->clearEventFlag();
-    _no_motion_repo->clearEventFlag();
-
-    _bhi_mde_state = STATE_IDLE_SLEEP;
-    _bhi_disconnect_counter = 0;
+    // Transicion inactivo -> activo: re-armar sensores de reposo y reiniciar MDE en IDLE_SLEEP
+    _off_wrist_consecutive_count = 0;
+    _is_device_off_wrist = false;
     _flag_bhi_irq = false;
     _flag_bhi_updated = false;
     _flag_imu_processed = false;
-    _flag_probe_off_wrist = false;
 
+    _bhi_mde_state = STATE_IDLE_SLEEP;
+    _bhi_disconnect_counter = 0;
     _bhi260->setActive(true);
-    _bhi260->enableInterrupt();
+    armSleepSensors();
 }
 
 void SystemTask::onKeepAliveTick() {
@@ -103,10 +116,6 @@ void SystemTask::onMetricsTick() {
     notifyTask<NotifyTelemetryTask>(NotifyTelemetryTask::CMD_NOTIF_ACTIVITY_DATA, TASK_SYSTEM, PRIORITY_LOW);
 }
 
-void SystemTask::onOffWristTick() {
-    notifyTask<SystemTask>(CMD_PROBE_OFF_WRIST, TASK_SYSTEM, PRIORITY_LOW);
-}
-
 void SystemTask::run() {
     AppMessage msg;
     _bhi260 = BHI260Driver::getInstance();
@@ -114,6 +123,7 @@ void SystemTask::run() {
     _btn_interfaz = BtnInterfaz::getInstance();
     _motion_repo = MotionRepository::getInstance();
     _no_motion_repo = NoMotionRepository::getInstance();
+    _wrist_off_repo = WristOffRepository::getInstance();
     CommLinkTask& comm_task = CommLinkTask::getInstance();
     
     DEBUG_PRINTLN("Tarea Sys iniciada - MODO RESET INICIAL");
@@ -125,7 +135,6 @@ void SystemTask::run() {
     setBhiActive(false);
     setKeepAliveTimer(false);
     setMetricsTimer(false);
-    setOffWristTimer(false);
     notifyTask<NotifyTelemetryTask>(NotifyTelemetryTask::CMD_LED_STOP);
     notifyTask<NotifyTelemetryTask>(NotifyTelemetryTask::CMD_VIBRATOR_STOP);
 
@@ -186,9 +195,6 @@ void SystemTask::run() {
                     _flag_imu_processed = true;
                     _last_imu_flags = msg.flags;
                     break;
-                case CMD_PROBE_OFF_WRIST:
-                    _flag_probe_off_wrist = true;
-                    break;
                 case EVT_TX_DELAYED:
                     _flag_process_full_buffer = true;
                     _delayed_tx_count++;
@@ -215,12 +221,11 @@ void SystemTask::updateBhiMde() {
         _flag_bhi_irq = false;
         _flag_bhi_updated = false;
         _flag_imu_processed = false;
-        _flag_probe_off_wrist = false;
         return;
     }
 
     // Validar si hay algun evento pendiente para la MDE del BHI
-    if (!(_flag_bhi_irq || _flag_bhi_updated || _flag_imu_processed || _flag_probe_off_wrist)) {
+    if (!(_flag_bhi_irq || _flag_bhi_updated || _flag_imu_processed)) {
         return;
     }
 
@@ -242,11 +247,6 @@ void SystemTask::updateBhiMde() {
                 DEBUG_PRINTLN("[BHI_MDE] IRQ recibida. IDLE_SLEEP -> WAKEUP_WAIT_FIRST_FIFO_UPDATE");
                 notifyTask<AlarmsEventsTask>(AlarmsEventsTask::UPDATE_BUFFER_BHI);
                 _bhi_mde_state = WAKEUP_WAIT_FIRST_FIFO_UPDATE;
-            } else if (_flag_probe_off_wrist) {
-                DEBUG_PRINTLN("[BHI_MDE] Sondeo Off-Wrist. IDLE_SLEEP -> OFF_WRIST_WAIT_FIFO_UPDATE");
-                _bhi260->enableNonWakeupFIFO();
-                notifyTask<AlarmsEventsTask>(AlarmsEventsTask::UPDATE_BUFFER_BHI);
-                _bhi_mde_state = OFF_WRIST_WAIT_FIFO_UPDATE;
             }
             break;
 
@@ -264,6 +264,10 @@ void SystemTask::updateBhiMde() {
                     }
                     _off_wrist_consecutive_count = 0;
 
+                    // Apagar sensor Off-Wrist mientras el sistema esta en regimen activo
+                    _wrist_off_repo->end();
+                    _wrist_off_repo->clearEventFlag();
+
                     // Activar non wakeup fifo
                     _bhi260->enableNonWakeupFIFO();
                     
@@ -278,6 +282,33 @@ void SystemTask::updateBhiMde() {
                     notifyTask<AlarmsEventsTask>(AlarmsEventsTask::UPDATE_BUFFER_BHI);
                     
                     _bhi_mde_state = WAKEUP_WAIT_SECOND_FIFO_UPDATE;
+                } else if (_wrist_off_repo->hasEventOccurred()) {
+                    // Non-Wakeup FIFO sigue deshabilitada: no se lee ni procesa buffer de datos
+                    bool cancelled = _wrist_off_repo->wasMotionCancelled();
+                    _wrist_off_repo->clearEventFlag();
+
+                    _off_wrist_consecutive_count = cancelled ? 1 : (_off_wrist_consecutive_count + 1);
+                    DEBUG_PRINT("[BHI_MDE] WristOff (161) disparado. cancelado=");
+                    DEBUG_PRINT(cancelled ? 1 : 0);
+                    DEBUG_PRINT(" | contador=");
+                    DEBUG_PRINT(_off_wrist_consecutive_count);
+                    DEBUG_PRINT("/");
+                    DEBUG_PRINTLN(OFF_WRIST_CONSECUTIVE_TARGET);
+
+                    if (_off_wrist_consecutive_count >= OFF_WRIST_CONSECUTIVE_TARGET && !_is_device_off_wrist) {
+                        DEBUG_PRINTLN("[BHI_MDE] Dispositivo quitado confirmado! Notificando...");
+                        notifyTask<CommLinkTask>(CommLinkTask::CMD_TX_WARNING, TASK_SYSTEM, PRIORITY_NORMAL, WARN_DEVICE_OFF_WRIST);
+                        _is_device_off_wrist = true;
+                    }
+
+                    if (!_is_device_off_wrist) {
+                        _bhi260->disableInterrupt();
+                        _wrist_off_repo->begin(FREQ_WRIST_OFF_HZ, 0);
+                        _bhi260->flushFIFOs();
+                        _wrist_off_repo->clearEventFlag();
+                        _bhi260->enableInterrupt();
+                    }
+                    _bhi_mde_state = STATE_IDLE_SLEEP;
                 } else {
                     _bhi_mde_state = STATE_IDLE_SLEEP;
                 }
@@ -296,7 +327,7 @@ void SystemTask::updateBhiMde() {
         case WAKEUP_WAIT_PROCESS_RESULT:
             if (_flag_imu_processed) {
                 DEBUG_PRINTLN("[BHI_MDE] Proceso WAKEUP completado -> REGIME_WAIT_FIFO_IRQ");
-                _bhi_mde_state = REGIME_WAIT_FIFO_IRQ;
+                _bhi_mde_state = drainIfIrqHung() ? REGIME_WAIT_FIFO_UPDATE : REGIME_WAIT_FIFO_IRQ;
             }
             break;
 
@@ -336,7 +367,7 @@ void SystemTask::updateBhiMde() {
 
         case REGIME_WAIT_PROCESS_RESULT:
             if (_flag_imu_processed) {
-                _bhi_mde_state = REGIME_WAIT_FIFO_IRQ;
+                _bhi_mde_state = drainIfIrqHung() ? REGIME_WAIT_FIFO_UPDATE : REGIME_WAIT_FIFO_IRQ;
             }
             break;
 
@@ -374,11 +405,12 @@ void SystemTask::updateBhiMde() {
 
                     if (_bhi_disconnect_counter >= NUM_PROCESS_POST_NOMOTION) {
                         DEBUG_PRINTLN("[BHI_MDE] Desconexion completada. Entrando en Hibernacion (IDLE_SLEEP)");
-                        // Entrar en hibernacion
-                        _bhi260->disableNonWakeupFIFO();
+                        _off_wrist_consecutive_count = 0;
+                        _bhi_disconnect_counter = 0;
+                        armSleepSensors();
                         _bhi_mde_state = STATE_IDLE_SLEEP;
                     } else {
-                        _bhi_mde_state = SLEEP_WAIT_VERIFICATION_IRQ;
+                        _bhi_mde_state = drainIfIrqHung() ? SLEEP_WAIT_FIFO_UPDATE : SLEEP_WAIT_VERIFICATION_IRQ;
                     }
                 } else {
                     DEBUG_PRINTLN("[BHI_MDE] Movimiento detectado por magnitud! Abortando dormida -> REGIME_WAIT_FIFO_IRQ");
@@ -386,65 +418,7 @@ void SystemTask::updateBhiMde() {
                     _no_motion_repo->clearEventFlag();
                     _no_motion_repo->begin(1.0f, 0);
                     _bhi_disconnect_counter = 0;
-                    _bhi_mde_state = REGIME_WAIT_FIFO_IRQ;
-                }
-            }
-            break;
-
-        // ====================================================================
-        // 4. ESCENARIO DE SONDEO OFF-WRIST
-        // ====================================================================
-        case OFF_WRIST_WAIT_FIFO_UPDATE:
-            if (_flag_bhi_updated) {
-                if (_motion_repo->hasEventOccurred()) {
-                    DEBUG_PRINTLN("[BHI_MDE] Movimiento detectado! Abortando sondeo Off-Wrist -> REGIME_WAIT_FIFO_IRQ");
-                    if (_is_device_off_wrist) {
-                        DEBUG_PRINTLN("[BHI_MDE] Dispositivo vuelto a colocar. Notificando...");
-                        notifyTask<CommLinkTask>(CommLinkTask::CMD_TX_WARNING, TASK_SYSTEM, PRIORITY_NORMAL, WARN_DEVICE_ON_WRIST);
-                        _is_device_off_wrist = false;
-                    }
-                    _motion_repo->clearEventFlag();
-                    _no_motion_repo->clearEventFlag();
-                    _no_motion_repo->begin(1.0f, 0);
-                    _off_wrist_consecutive_count = 0;
-                    _bhi_mde_state = REGIME_WAIT_FIFO_IRQ;
-                } else {
-                    notifyTask<AlarmsEventsTask>(AlarmsEventsTask::CMD_PROCESS_IMU_PROBE);
-                    _bhi_mde_state = OFF_WRIST_WAIT_PROCESS_RESULT;
-                }
-            }
-            break;
-
-        case OFF_WRIST_WAIT_PROCESS_RESULT:
-            if (_flag_imu_processed) {
-                if (_last_imu_flags & FLAG_NO_MOVEMENT_HIGH) {
-                    _off_wrist_consecutive_count++;
-                    DEBUG_PRINT("[BHI_MDE] Inmovilidad estricta detectada. Contador: ");
-                    DEBUG_PRINT(_off_wrist_consecutive_count);
-                    DEBUG_PRINT("/");
-                    DEBUG_PRINTLN(OFF_WRIST_CONSECUTIVE_TARGET);
-
-                    if (_off_wrist_consecutive_count >= OFF_WRIST_CONSECUTIVE_TARGET) {
-                        if (!_is_device_off_wrist) {
-                            DEBUG_PRINTLN("[BHI_MDE] Dispositivo quitado confirmado! Notificando...");
-                            notifyTask<CommLinkTask>(CommLinkTask::CMD_TX_WARNING, TASK_SYSTEM, PRIORITY_NORMAL, WARN_DEVICE_OFF_WRIST);
-                            _is_device_off_wrist = true;
-                        }
-                    }
-                    _bhi260->disableNonWakeupFIFO();
-                    _bhi_mde_state = STATE_IDLE_SLEEP;
-                } else {
-                    DEBUG_PRINTLN("[BHI_MDE] Movimiento detectado en sondeo Off-Wrist -> REGIME_WAIT_FIFO_IRQ");
-                    if (_is_device_off_wrist) {
-                        DEBUG_PRINTLN("[BHI_MDE] Dispositivo vuelto a colocar. Notificando...");
-                        notifyTask<CommLinkTask>(CommLinkTask::CMD_TX_WARNING, TASK_SYSTEM, PRIORITY_NORMAL, WARN_DEVICE_ON_WRIST);
-                        _is_device_off_wrist = false;
-                    }
-                    _motion_repo->clearEventFlag();
-                    _no_motion_repo->clearEventFlag();
-                    _no_motion_repo->begin(1.0f, 0);
-                    _off_wrist_consecutive_count = 0;
-                    _bhi_mde_state = REGIME_WAIT_FIFO_IRQ;
+                    _bhi_mde_state = drainIfIrqHung() ? REGIME_WAIT_FIFO_UPDATE : REGIME_WAIT_FIFO_IRQ;
                 }
             }
             break;
@@ -454,7 +428,6 @@ void SystemTask::updateBhiMde() {
     _flag_bhi_irq = false;
     _flag_bhi_updated = false;
     _flag_imu_processed = false;
-    _flag_probe_off_wrist = false;
 }
 
 void SystemTask::updateButtonsMde() {
@@ -610,7 +583,6 @@ void SystemTask::applySystemUiStateActions() {
             setBhiActive(false);
             setKeepAliveTimer(false);
             setMetricsTimer(false);
-            setOffWristTimer(false);
             notifyTask<NotifyTelemetryTask>(NotifyTelemetryTask::CMD_LED_STOP);
             notifyTask<NotifyTelemetryTask>(NotifyTelemetryTask::CMD_VIBRATOR_STOP);
             break;
@@ -619,7 +591,6 @@ void SystemTask::applySystemUiStateActions() {
             setBhiActive(false);
             setKeepAliveTimer(false);
             setMetricsTimer(false);
-            setOffWristTimer(false);
             notifyTask<NotifyTelemetryTask>(
                 NotifyTelemetryTask::CMD_LED_NOTIFY,
                 TASK_SYSTEM,
@@ -633,7 +604,6 @@ void SystemTask::applySystemUiStateActions() {
             setBhiActive(true);
             setKeepAliveTimer(true);
             setMetricsTimer(true);
-            setOffWristTimer(true);
             notifyTask<NotifyTelemetryTask>(
                 NotifyTelemetryTask::CMD_LED_NOTIFY,
                 TASK_SYSTEM,
@@ -652,7 +622,6 @@ void SystemTask::applySystemUiStateActions() {
             setBhiActive(true);
             setKeepAliveTimer(true);
             setMetricsTimer(true);
-            setOffWristTimer(true);
             notifyTask<NotifyTelemetryTask>(
                 NotifyTelemetryTask::CMD_LED_NOTIFY,
                 TASK_SYSTEM,
@@ -671,7 +640,6 @@ void SystemTask::applySystemUiStateActions() {
             setBhiActive(false);
             setKeepAliveTimer(true);
             setMetricsTimer(true);
-            setOffWristTimer(false);
             notifyTask<NotifyTelemetryTask>(
                 NotifyTelemetryTask::CMD_LED_NOTIFY,
                 TASK_SYSTEM,
@@ -684,7 +652,6 @@ void SystemTask::applySystemUiStateActions() {
             setBhiActive(true);
             setKeepAliveTimer(true);
             setMetricsTimer(true);
-            setOffWristTimer(true);
             notifyTask<NotifyTelemetryTask>(
                 NotifyTelemetryTask::CMD_LED_NOTIFY,
                 TASK_SYSTEM,
@@ -697,7 +664,6 @@ void SystemTask::applySystemUiStateActions() {
             setBhiActive(true);
             setKeepAliveTimer(true);
             setMetricsTimer(false);
-            setOffWristTimer(true);
             notifyTask<NotifyTelemetryTask>(
                 NotifyTelemetryTask::CMD_LED_NOTIFY,
                 TASK_SYSTEM,
@@ -710,7 +676,6 @@ void SystemTask::applySystemUiStateActions() {
             setBhiActive(true);
             setKeepAliveTimer(true);
             setMetricsTimer(true);
-            setOffWristTimer(true);
             notifyTask<NotifyTelemetryTask>(
                 NotifyTelemetryTask::CMD_LED_NOTIFY,
                 TASK_SYSTEM,

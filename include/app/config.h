@@ -1,7 +1,7 @@
 #pragma once
 
 // Descomentar para utilizar comunicación Serial en lugar de BLE
-#define USE_SERIAL_COMM
+// #define USE_SERIAL_COMM
 
 // Descomentar para impedir que el sistema entre en STATE_SYS_CHARGING (útil al alimentar por USB)
 #define DISABLE_CHARGING_STATE
@@ -87,7 +87,9 @@ inline const char* getBraceletUid() {
 // =============================================================================
 // --- Configuración de Control de Dispositivo Quitado (Off-Wrist) ---
 // =============================================================================
-#define OFF_WRIST_PROBE_INTERVAL_SEC  3600
+#define SENSOR_ID_CUSTOM_MOTION       160
+#define SENSOR_ID_CUSTOM_WRIST_OFF    161
+#define FREQ_WRIST_OFF_HZ             50.0f
 #define OFF_WRIST_CONSECUTIVE_TARGET  5
 
 // Umbral de batería baja (en porcentaje)

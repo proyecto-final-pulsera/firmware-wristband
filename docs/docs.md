@@ -427,3 +427,27 @@ En el driver virtual custom `VirtCustomSeqCounter` (`Firmware-bhi/BHI-SDK/driver
   }
   ```
 * **Impacto:** Cada etapa 2D se resuelve con **1 comparación, 1 desplazamiento (`>> 2`) y 1 suma** (eliminando el cálculo de una segunda recta y la selección `max(z0, z1)`), reduciendo tanto los ciclos por muestra en el núcleo ARC del BHI260AP como el tamaño del binario compilado (`NiclaSenseME_SeqCounter-flash.fw`).
+
+---
+
+## 14. Detección de Pulsera Quitada (Off-Wrist) mediante Sensor Virtual Custom `VirtCustomWristOff` (ID 161)
+
+Para eliminar el sondeo periódico por `Ticker` (`_offWristTicker`) y evitar despertar la Non-Wakeup FIFO del BHI260AP para descargar muestras de IMU/Presión cada hora, se implementó un segundo sensor virtual *one-shot wakeup* embebido en el BHI260AP (`Firmware-bhi/BHI-SDK/drivers_custom/VirtCustomWristOff/VirtCustomWristOff.c`, Sensor ID `161`).
+
+### 14.1 Algoritmo en el BHI260AP (Escala Fija `8g`, Eje por Eje)
+
+* **Entrada y escala:** Consume el stream `BSX_CUSTOM_ID_ACCELERATION_CORRECTED` y lo convierte a cuentas enteras equivalentes a **`±8g`** (`4096 LSB = 1g`), sin calcular módulo (`norm_sq` / `sqrt`) ni consultar rango dinámico en runtime.
+* **Detección combinada por eje `(X, Y, Z)`:**
+  1. **Filtro EMA (`alpha = 1/8`, `>> 3`):** `ema += (actual - ema) >> 3` para atenuar el ruido MEMS.
+  2. **Detector rápido muestra a muestra:** `|actual - prev| > TH_STEP_LSB` (golpes, vibraciones o movimientos bruscos).
+  3. **Detector lento contra ancla fija:** `|ema - ref| > TH_DRIFT_LSB` contra el ancla capturada al inicio de la ventana (detecta rotaciones/inclinaciones lentas que una EMA móvil absorbería).
+* **Reinicio interno y payload `motion_cancelled`:** Si cualquiera de los 3 ejes supera alguno de los dos umbrales antes de completar la ventana, el driver actualiza `ref = ema = actual`, reinicia `start_ts` y marca `motion_cancelled = 1` **sin despertar al microcontrolador**. Cuando logra sostener la quietud durante la ventana completa (`WINDOW_TICKS`), emite un paquete *wakeup* de 1 byte (`motion_cancelled`) y se auto-desactiva (*one-shot*).
+
+### 14.2 Flujo Simplificado en `firmware-wristband` (`WristOffRepository` + `SystemTask`)
+
+1. **Entrada a `STATE_IDLE_SLEEP`:** Al confirmarse reposo (`SLEEP_WAIT_PROCESS_RESULT`), `enterIdleSleep()` suspende la Non-Wakeup FIFO, resetea `_off_wrist_consecutive_count = 0`, habilita `MotionRepository` (ID `160`) y `WristOffRepository` (ID `161`), y drena el `META_EVENT_WU` con `flushFIFOs()`.
+2. **Despertar por ID `161` (sin evento ID `160`):** `UPDATE_BUFFER_BHI` drena únicamente la Wakeup FIFO (la Non-Wakeup FIFO permanece apagada).
+   * Si `wasMotionCancelled()` es `true` $\rightarrow$ `_off_wrist_consecutive_count = 1`; si es `false` $\rightarrow$ `_off_wrist_consecutive_count++`.
+   * Al alcanzar `OFF_WRIST_CONSECUTIVE_TARGET` (`5`), envía `WARN_DEVICE_OFF_WRIST`, marca `_is_device_off_wrist = true` y **deja de re-lanzar ID `161`** (queda solo ID `160` escuchando).
+   * Si aún no alcanzó `5`, re-lanza ID `161` y vuelve a `STATE_IDLE_SLEEP`.
+3. **Despertar por movimiento (ID `160`):** Reinicia `_off_wrist_consecutive_count = 0`, apaga ID `161` (`_wrist_off_repo->end()`), envía `WARN_DEVICE_ON_WRIST` si estaba quitada y pasa a `REGIME`. Al volver a dormirse en el futuro, `enterIdleSleep()` reactiva ID `161`.
