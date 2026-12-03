@@ -8,7 +8,7 @@ El sistema se divide en tres Tareas (Threads) principales y una sub-rutina de in
 
 1. **ISR (Interrupt Service Routine):**
    * Es la interrupción de hardware pura (el pin físico).
-   * **Única responsabilidad:** Setear un flag (`osEventFlagsSet`) para despertar a la *System Task*. No ejecuta lógica ni I2C.
+   * **Única responsabilidad:** Enviar `EVT_BHI_INTERRUPT` a la *System Task*. No ejecuta lógica ni I2C. Como respaldo de última instancia ante pérdida de flanco `RISING` o auto-desarme silencioso de un sensor *one-shot*, el Ticker Maestro de `SystemTask` supervisa la línea `INT` y la actividad del BHI mediante `EVT_BHI_WATCHDOG`.
 
 2. **System Task (Tarea Maestra):**
    * Es el hilo bloqueado esperando el flag del ISR.

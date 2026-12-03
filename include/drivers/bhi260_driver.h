@@ -63,6 +63,11 @@ public:
     uint32_t getInterruptPin() const;
 
     /**
+     * @brief Indica si el pin físico de interrupción del BHI260AP está en nivel ALTO (HIGH).
+     */
+    bool IRQPinState() const;
+
+    /**
      * @brief Configures the hardware interrupt.
      * 
      * @param isr_handler Pointer to the ISR function.
@@ -75,11 +80,24 @@ public:
     void setActive(bool active);
     bool isActive() const { return _active; }
 
+    /// @brief Contador monotónico de actividad del BHI260AP (incrementado en ISR y lecturas reales de FIFO).
+    uint32_t getActivityCount() const { return _activityCount; }
+
+    /// @brief Registra una marca de actividad manual al reiniciar/re-armar el subsistema BHI260AP.
+    void touchActivity() { _activityCount = _activityCount + 1; }
+
+    /// @brief Indica si actualmente se está ejecutando un descarte de FIFOs (flushFIFOs).
+    bool isFlushing() const { return _flushing; }
+
 private:
     BHI260Driver();
     ~BHI260Driver();
+
+    static void handleIrq();
     
     uint32_t _interruptPin;
     void (*_isr_handler)(void);
     bool _active;
+    volatile uint32_t _activityCount;
+    volatile bool _flushing;
 };

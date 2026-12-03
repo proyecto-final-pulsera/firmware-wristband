@@ -5,8 +5,8 @@
 #include "utils/message_queue.h"
 #include "app/config.h"
 
-#define KEEP_ALIVE_PERIOD_SEC   60
-#define METRICS_PERIOD_SEC      300 // 5 minutos
+#define PERIODIC_KEEP_ALIVE       0x01
+#define PERIODIC_METRICS          0x02
 
 class BHI260Driver;
 class BtnRst;
@@ -34,15 +34,16 @@ private:
     rtos::Thread _thread;
     MessageQueue<AppMessage, SYSTEM_TASK_QUEUE_SIZE> _system_task_queue;
 
-    // --- Timers Cíclicos (ISRs) ---
-    mbed::Ticker _keepAliveTicker;
-    mbed::Ticker _metricsTicker;
+    // --- Ticker Maestro Único (ISR) ---
+    mbed::Ticker _masterTicker;
+    /// @brief ISR del ticker maestro: supervisa el watchdog BHI, dispara el PMIC y programa keep-alive y métricas.
+    void onMasterTick();
 
-    void onKeepAliveTick();
-    void onMetricsTick();
-    
+    /// @brief Habilita o deshabilita el envío periódico de keep-alive en el ticker maestro.
     void setKeepAliveTimer(bool enable);
+    /// @brief Habilita o deshabilita el envío periódico de métricas en el ticker maestro.
     void setMetricsTimer(bool enable);
+    /// @brief Activa o desactiva el subsistema BHI260AP y reinicia su MDE al reactivarse.
     void setBhiActive(bool enable);
     
     // --- Variables para la MDE del BHI260 ---
@@ -68,14 +69,26 @@ private:
     BhiMdeState _bhi_mde_state = STATE_IDLE_SLEEP;
     uint8_t _bhi_disconnect_counter = 0;
 
-    uint8_t _off_wrist_consecutive_count = 0;
-    bool _is_device_off_wrist = false;
+    enum OffWristMdeState : uint8_t {
+        STATE_WRIST_ON = 0,
+        STATE_WRIST_SUSPECTED,
+        STATE_WRIST_OFF
+    };
+    OffWristMdeState _off_wrist_mde_state = STATE_WRIST_ON;
     bool _flag_bhi_irq = false;
     bool _flag_bhi_updated = false;
     bool _flag_imu_processed = false;
+    bool _flag_bhi_wdg_irq_stuck = false;
+    bool _flag_bhi_wdg_silent = false;
     uint8_t _last_imu_flags = 0;
     bool _flag_process_full_buffer = false;
     uint32_t _delayed_tx_count = 0;
+
+    // --- Contadores del Ticker Maestro y Watchdog BHI ---
+    volatile uint32_t _wdg_dispatched_activity_count = 0;
+    uint8_t _keep_alive_ticks = 0;
+    uint8_t _metrics_ticks = 0;
+    uint8_t _periodic_timers_mask = 0;
 
     // --- Estados y Flags para la MDE de Control / Interfaz de Usuario ---
     enum SystemUiState : uint8_t {
@@ -111,14 +124,22 @@ private:
     NoMotionRepository* _no_motion_repo = nullptr;
     WristOffRepository* _wrist_off_repo = nullptr;
 
+    /// @brief Configura los sensores one-shot de reposo (Motion y WristOff) y drena las FIFOs para dormir.
     void armSleepSensors();
-    bool drainIfIrqHung();
+    /// @brief Bucle principal de la tarea: recibe eventos de la cola y ejecuta las MDE del sistema.
     void run();
+    /// @brief Evalúa los flags de estado del sistema y calcula las transiciones de la MDE de interfaz/control.
     void updateSystemUiMde();
+    /// @brief Aplica las acciones asociadas al estado actual de la MDE de interfaz (LEDs, BLE, timers y BHI).
     void applySystemUiStateActions();
+    /// @brief Ejecuta la MDE principal del BHI260AP (reposo, despertar, régimen continuo y dormida).
     void updateBhiMde();
+    /// @brief Ejecuta la MDE independiente de detección de pulsera quitada/colocada.
+    void updateOffWristMde(bool motionDetected);
+    /// @brief Actualiza las MDE de los botones físicos (reset e interfaz).
     void updateButtonsMde();
 
+    /// @brief Envía un AppMessage a la cola de otra tarea del sistema.
     template <typename TargetTask>
     void notifyTask(uint8_t event_id, TaskId emisor_id = TASK_SYSTEM, MsgPriority priority = PRIORITY_NORMAL, uint8_t flags = 0, void* payload_ptr = nullptr, uint16_t payload_len = 0) {
         AppMessage msg;
@@ -135,6 +156,7 @@ private:
 public: // API Publica: Todas las tareas pueden reportar al SystemTask
     // Protegido: Solo los 'friend' (como SystemTask) pueden encolar trabajos aca.
     // Garantiza que nadie salte el esquema arquitectonico por error.
+    /// @brief Encola un mensaje en el mailbox de SystemTask.
     bool sendMsg(AppMessage* msg);
 
 public:
@@ -157,14 +179,19 @@ public:
         EVT_BHI_INTERRUPT,
         EVT_TX_DELAYED,
         EVT_IMU_PROCESSED,
+        EVT_BHI_WDG_IRQ_STUCK,
+        EVT_BHI_WDG_SILENT,
     };
 
+    /// @brief Devuelve la cantidad acumulada de transmisiones demoradas (EVT_TX_DELAYED).
     uint32_t getDelayedTxCount() const { return _delayed_tx_count; }
 
+    /// @brief Devuelve la instancia singleton de SystemTask.
     static SystemTask& getInstance() {
         static SystemTask instance;
         return instance;
     }
 
+    /// @brief Inicializa el hilo de SystemTask y arranca el ticker maestro.
     void init();
 };

@@ -32,6 +32,7 @@ public:
      * @brief Inicializa el acelerómetro y configura el rango dinámico en 8g.
      */
     bool begin(float rate = 1000, uint32_t latency = 1);
+    bool isEnabled() { return getConfiguration().sample_rate > 0.0f; }
 
     // --- Métodos virtuales puros reescritos de SensorClass ---
     

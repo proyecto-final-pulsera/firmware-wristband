@@ -242,24 +242,20 @@ En la máquina de detección de caídas en dos fases, el algoritmo busca secuenc
 
 Al decidir cómo manejar eventos cíclicos (ping al PMIC, Keep Alive, reporte de Métricas), se evaluó el balance entre el "overhead" de memoria y el aislamiento de fallos:
 
-* **Aislamiento y Prioridad (Por qué crear PmicTask):** El ping al PMIC es una operación crítica a nivel de hardware. Si el PMIC no recibe un ping I2C en 50s, corta la energía de la placa. Se asignó esta responsabilidad a una tarea exclusiva (`PmicTask`) que simplemente hace `sleep_for(40000)` y envía el ping. Al aislarla, nos aseguramos de que ningún bug o retraso en otras tareas (ej. procesar sensores) provoque un reinicio de la pulsera.
+* **Aislamiento y Prioridad (Por qué crear PmicTask):** El ping al PMIC es una operación crítica a nivel de hardware. Si el PMIC no recibe un ping I2C en 50s, corta la energía de la placa. Se asignó esta responsabilidad a una tarea exclusiva (`PmicTask`) que realiza la transacción I2C fuera de ISR y permanece bloqueada esperando una bandera de hilo (`rtos::ThisThread::flags_wait_any(PMIC_TICK_FLAG)`) disparada por el **Ticker Maestro Unificado** cada 30s. Al aislarla, garantizamos que ningún retraso en otras tareas provoque un reinicio por corte del PMIC y alineamos su despertar con el resto del sistema.
 * **Consumo de RAM (Por qué NO crear más tareas):** Cada tarea nueva en Mbed OS consume ~1KB de RAM para su Stack. Dado que el MCU nRF52832 cuenta con sólo 64KB de RAM (y que tecnologías pendientes como BLE o LittleFS requerirán gran parte de ella), crear una tarea dedicada para cada acción cíclica menor (ej. un `task_keepalive`, un `task_bateria`) no es escalable ni viable.
 * **La Solución Híbrida:** Todo evento no crítico, de baja prioridad o ligado a la interfaz de usuario / telemetría se agrupó bajo `NotifyTelemetryTask`. Esta tarea no genera eventos por su cuenta; se limita a reaccionar a la cola de mensajes para leer estado (Batería, Repositorios) y enviarlo a `CommLinkTask`.
 
-### 10.2 Patrón "Central Dispatcher" (Orquestación en SystemTask)
+### 10.2 Patrón "Central Dispatcher" (Ticker Maestro Único en SystemTask)
 
-Para evitar que `NotifyTelemetryTask` o `CommLinkTask` calcularan sus propios timeouts dinámicamente o llevaran lógica de scheduling, implementamos un esquema donde `SystemTask` es el único orquestador de los eventos asincrónicos o basados en tiempo.
+Para evitar que los despertares periódicos (`Watchdog`, `PMIC`, `Keep-Alive`, `Métricas`) ocurran en momentos desincronizados aumentando el número de *wakeups* del MCU, se unificó toda la temporización en **un único `mbed::Ticker` maestro (`_masterTicker`)** dentro de `SystemTask` con base mínima común de **`30 s`** (`MASTER_TICK_PERIOD_SEC = 30`).
 
-* **Implementación con mbed::Ticker:** Se instanciaron Timers de Hardware directamente dentro de la clase `SystemTask` (ej. `_keepAliveTicker` y `_metricsTicker`).
-* **Flujo de Ejecución:**
-  1. El temporizador cuenta asincrónicamente usando el hardware del microcontrolador (Cero uso de CPU de la tarea).
-  2. Cuando expira, se dispara una interrupción de hardware (ISR), congelando temporalmente el RTOS.
-  3. La ISR, cuyo método "callback" pertenece a `SystemTask`, envía un mensaje de ejecución *directamente a la cola de la tarea responsable* usando el envoltorio `notifyTask`. Por ejemplo, envía `CMD_TX_KEEP_ALIVE` a `CommLinkTask`.
-  4. La ISR termina inmediatamente. El Scheduler de Mbed OS detecta el mensaje nuevo y despierta a la tarea correspondiente para que lo procese en "background" con prioridad baja.
-* **Beneficios de este Modelo:**
-  * **Stateless:** Tareas como `NotifyTelemetryTask` quedan libres de variables de tiempo. Su bucle `run()` es un simple, pasivo y eficiente `_mailbox.receive(osWaitForever)`.
-  * **Control Centralizado:** `SystemTask` tiene la autoridad de apagar o prender los Tickers (mediante `attach()` y `detach()`) dependiendo del estado global de la pulsera. Por ejemplo, si se desconecta el enlace, `SystemTask` apaga el timer de Keep Alive sin necesidad de enviarle comandos a nadie. El sistema ahorra energía automáticamente.
-  * **Eficiencia (Compromiso Aceptado):** Al hacer que la interrupción envíe el mensaje directo al destino, nos ahorramos un "doble salto" (IRQ -> `SystemTask` -> `CommTask`), ganando eficiencia operativa en el RTOS a costa de una brevísima "excepción" a la regla de que `SystemTask` recibe todo, compensado porque `SystemTask` es quien gobierna dicho Ticker.
+* **Orden estricto y cero bloqueo en ISR (`onMasterTick()`):**
+  1. **Watchdog BHI260AP:** Solo lee contadores de actividad (`_bhi_activity_seq`) y el pin físico `INT_BHI260` (`digitalRead`). No ejecuta I2C, SPI ni `flushFIFOs()` en ISR.
+  2. **PMIC (`1` tick = `30 s`):** Despierta a `PmicTask` mediante `Thread::flags_set(PMIC_TICK_FLAG)` ($O(1)$ *ISR-safe*).
+  3. **Keep-Alive (`2` ticks = `60 s`):** Si el bit `PERIODIC_KEEP_ALIVE` de `_periodic_timers_mask` está activo, encola `CMD_NOTIF_BATTERY_DATA` y `CMD_TX_KEEP_ALIVE`.
+  4. **Métricas (`10` ticks = `300 s`):** Si el bit `PERIODIC_METRICS` de `_periodic_timers_mask` está activo, encola `CMD_NOTIF_ACTIVITY_DATA`.
+* **Control Centralizado por Máscara Única (`_periodic_timers_mask`):** `setKeepAliveTimer()` y `setMetricsTimer()` ya no adjuntan/desadjuntan timers de hardware; simplemente activan o limpian su bit en `_periodic_timers_mask` y resetean su contador, manteniendo alineados todos los ciclos en fase con el tick de `30 s`.
 
 ### 10.3 Encapsulamiento de Datos y Claridad Semántica
 
@@ -450,4 +446,18 @@ Para eliminar el sondeo periódico por `Ticker` (`_offWristTicker`) y evitar des
    * Si `wasMotionCancelled()` es `true` $\rightarrow$ `_off_wrist_consecutive_count = 1`; si es `false` $\rightarrow$ `_off_wrist_consecutive_count++`.
    * Al alcanzar `OFF_WRIST_CONSECUTIVE_TARGET` (`5`), envía `WARN_DEVICE_OFF_WRIST`, marca `_is_device_off_wrist = true` y **deja de re-lanzar ID `161`** (queda solo ID `160` escuchando).
    * Si aún no alcanzó `5`, re-lanza ID `161` y vuelve a `STATE_IDLE_SLEEP`.
-3. **Despertar por movimiento (ID `160`):** Reinicia `_off_wrist_consecutive_count = 0`, apaga ID `161` (`_wrist_off_repo->end()`), envía `WARN_DEVICE_ON_WRIST` si estaba quitada y pasa a `REGIME`. Al volver a dormirse en el futuro, `enterIdleSleep()` reactiva ID `161`.
+3. **Despertar por movimiento (ID `160`):** Reinicia `_off_wrist_consecutive_count = 0`, apaga ID `161` (`_wrist_off_repo->end()`), envía `WARN_DEVICE_ON_WRIST` si estaba quitada y pasa a `REGIME`. Al volver a dormirse en el futuro, `armSleepSensors()` reactiva ID `161`.
+
+---
+
+## 15. Watchdog del BHI260AP: Custodia de Línea IRQ y Revalidación de Sensores One-Shot
+
+Como medida de recuperación de última instancia (nunca usada en el flujo nominal), el Ticker Maestro monitorea la salud del enlace con el BHI260AP y emite `EVT_BHI_WATCHDOG` hacia `updateBhiMde()` cuando detecta alguno de dos bloqueos:
+
+1. **Línea `INT` colgada en `HIGH` (`WDG_REASON_IRQ_STUCK`, `TICKS_WDG_IRQ_STUCK = 2` $\rightarrow$ `60 s`):**
+   * Si `_bhi_activity_seq` no avanzó durante 2 ticks consecutivos y `digitalRead(INT_BHI260) == HIGH`, significa que se perdió un flanco `RISING` y el sensor hub retiene datos en FIFO.
+   * Dentro de `updateBhiMde()`, el estado actual llama a `drainIfIrqHung()` (rescata los datos pendientes mediante `UPDATE_BUFFER_BHI` sin perderlos) o limpia con `flushFIFOs()` si quedó atrapado en un estado transitorio.
+2. **Silencio total o *One-Shot* desarmado (`WDG_REASON_REVALIDATE`, `TICKS_WDG_STATE_REVALIDATE = 4` $\rightarrow$ `120 s`):**
+   * Si pasan 4 ticks sin actividad alguna del BHI y con `INT == LOW`, `updateBhiMde()` revalida su estado actual:
+     * En `STATE_IDLE_SLEEP`: consulta `getConfiguration().sample_rate` de `MotionRepository` (`160`) y `WristOffRepository` (`161`). **Solo si alguno figura en `0.0f`** (se disparó y auto-apagó sin notificar), invoca `armSleepSensors()`. De este modo no reinicia cuentas en curso de sensores que siguen activos.
+     * En `REGIME_WAIT_FIFO_IRQ` / `SLEEP_WAIT_VERIFICATION_IRQ`: asegura `enableNonWakeupFIFO()`, re-arma `NoMotionRepository` (`75`) si su `sample_rate == 0.0f` y solicita `UPDATE_BUFFER_BHI`.

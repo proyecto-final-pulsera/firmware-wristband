@@ -36,6 +36,10 @@ bool EventRepository::hasEventOccurred() const {
     return _eventReceived;
 }
 
+bool EventRepository::isEnabled() {
+    return getConfiguration().sample_rate > 0.0f;
+}
+
 void EventRepository::clearEventFlag() {
     _eventReceived = false;
     clearDataAvailFlag();
@@ -81,12 +85,33 @@ WristOffRepository* WristOffRepository::getInstance() {
 }
 
 void WristOffRepository::setData(SensorDataPacket &data) {
+    if (BHI260Driver::getInstance()->isFlushing()) {
+        return;
+    }
     _motionCancelled = (data.size >= 1 && data.data[0] != 0);
+    if (_motionCancelled) {
+        _consecutiveCount = 1;
+    } else if (_consecutiveCount < UINT8_MAX) {
+        _consecutiveCount++;
+    }
     EventRepository::setData(data);
 }
 
 bool WristOffRepository::wasMotionCancelled() const {
     return _motionCancelled;
+}
+
+uint8_t WristOffRepository::getConsecutiveCount() const {
+    return _consecutiveCount;
+}
+
+bool WristOffRepository::isOffWristConfirmed() const {
+    return _consecutiveCount >= OFF_WRIST_CONSECUTIVE_TARGET;
+}
+
+void WristOffRepository::resetConsecutiveCount() {
+    _consecutiveCount = 0;
+    _motionCancelled = false;
 }
 
 void WristOffRepository::clearEventFlag() {

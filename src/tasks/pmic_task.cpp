@@ -35,6 +35,7 @@ void PmicTask::run() {
                 notifyTask<SystemTask>(SystemTask::EVT_BATTERY_OK);
             }
         }
-        rtos::ThisThread::sleep_for(std::chrono::milliseconds(40000));
+        // Espera sincronizada al Ticker Maestro (30 s) sin sleep_for independiente
+        rtos::ThisThread::flags_wait_any(PMIC_TICK_FLAG);
     }
 }

@@ -158,7 +158,7 @@ A continuación, se detalla el rol, los disparadores, la comunicación y el acce
 La filosofía del RTOS impone que los tiempos muertos dentro de una ISR (Interrupt Service Routine) de hardware sean nulos o mínimos, prohibiendo totalmente las llamadas I2C/UART bloqueantes.
 
 * **Pines de Hardware (Botones e IMU):** Los rebotes de GPIO o el pin HINT del BHI260 disparan funciones en código asíncrono. Ninguna de estas funciones ejecuta lógica. Su única directiva es construir un `AppMessage` extremadamente corto y enviarlo mediante `_mailbox.try_put()` o equivalentes a la `SystemTask`. Esto saca al procesador de la IRQ inmediatamente y delega todo el cómputo pesado al entorno seguro del RTOS Threading de la System Task.
-* **Tickers Cíclicos (Keep Alive / Metrics):** Los envíos periódicos de salud (Ping o Métricas) se gestionan configurando un temporizador de Mbed (`mbed::Ticker`). Dicho temporizador se asocia a interrupciones por Timer nativas. Al saltar la IRQ, se ejecuta una función corta (`onKeepAliveTick` o `onMetricsTick` en `SystemTask`) que se encarga exclusivamente de encolar un mensaje de disparo hacia `CommLinkTask` o `NotifyTelemetryTask` respectivamente. De esta manera, el RTOS despierta armónicamente las tareas en el próximo ciclo sin consumir procesador en bucles de espera pasiva.
+* **Ticker Maestro Único (Watchdog BHI / PMIC / Keep-Alive / Métricas):** Todos los despertares periódicos se concentran en un único `mbed::Ticker` (`_masterTicker` en `SystemTask`, base `30 s`). En su callback `onMasterTick()` (100% no bloqueante) evalúa contadores internos en orden estricto: 1) Watchdog de línea `INT` y actividad BHI (`EVT_BHI_WATCHDOG`), 2) señalización a `PmicTask` vía `Thread::flags_set` cada `1` tick (`30 s`), 3) `Keep-Alive` cada `2` ticks (`60 s`) y 4) `Métricas` cada `10` ticks (`300 s`), ambos gobernados por la máscara única `_periodic_timers_mask`.
 
 ---
 
@@ -177,6 +177,17 @@ Debido a que `ImuRepository` y `PressureRepository` son accedidos concurrentemen
 La interfaz de usuario y el modo operativo general de la pulsera están gobernados por la MDE `updateSystemUiMde()` dentro de `SystemTask`, mientras que la ejecución física no bloqueante de los patrones lumínicos y hápticos reside exclusivamente en `NotifyTelemetryTask` (`updateLedMDE()` y `updateVibratorMDE()`). Ninguna otra tarea o driver acciona directamente `LedDriver` ni `VibratorDriver`.
 
 ### 5.1. Tiempos Configurados (Macros)
+
+#### Ticker Maestro y Watchdog BHI (`include/app/config.h`)
+
+| Macro                        | Valor         | Descripción                                                                                   |
+| :--------------------------- | :-----------: | :-------------------------------------------------------------------------------------------- |
+| `MASTER_TICK_PERIOD_SEC`     | `30 s`        | Base de tiempo única del `_masterTicker` (`< 50 s` del watchdog hardware del PMIC).           |
+| `TICKS_PMIC_PING`            | `1` (`30 s`)  | Despierta `PmicTask` vía `PMIC_TICK_FLAG` para ping I2C y lectura de batería/cargador.       |
+| `TICKS_KEEP_ALIVE`           | `2` (`60 s`)  | Envío de `Keep-Alive` cuando `PERIODIC_KEEP_ALIVE` está activo en `_periodic_timers_mask`.    |
+| `TICKS_METRICS`              | `10` (`300 s`)| Envío de `Métricas` cuando `PERIODIC_METRICS` está activo en `_periodic_timers_mask`.         |
+| `TICKS_WDG_IRQ_STUCK`        | `2` (`60 s`)  | Ticks sin actividad BHI con `INT == HIGH` para disparar `EVT_BHI_WATCHDOG (IRQ_STUCK)`.       |
+| `TICKS_WDG_STATE_REVALIDATE` | `4` (`120 s`) | Ticks de silencio total BHI (`INT == LOW`) para revalidar sensores *one-shot* en la MDE.      |
 
 #### Pulsadores (`include/drivers/button_driver.h`)
 

@@ -3,8 +3,14 @@
 #include "app/config.h"
 #include "tasks/app_messages.h"
 
+class SystemTask;
+
 class PmicTask {
+    friend class SystemTask;
+
 private:
+    static constexpr uint32_t PMIC_TICK_FLAG = 0x01;
+
     PmicTask()
         : _thread(osPriorityNormal, STACK_SIZE_PMIC_TASK),
           _was_charging(false),
@@ -18,6 +24,7 @@ private:
     bool _was_low_battery;
 
     void run();
+    void triggerTick() { _thread.flags_set(PMIC_TICK_FLAG); }
 
     template <typename TargetTask>
     void notifyTask(uint8_t event_id, TaskId emisor_id = TASK_PMIC, MsgPriority priority = PRIORITY_NORMAL) {

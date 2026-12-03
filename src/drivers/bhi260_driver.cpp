@@ -11,6 +11,8 @@ BHI260Driver::BHI260Driver() {
     _interruptPin = INT_BHI260; // Use Nicla's default BHI260 interrupt pin
     _isr_handler = nullptr;
     _active = false;
+    _activityCount = 0;
+    _flushing = false;
 }
 
 BHI260Driver::~BHI260Driver() {
@@ -30,6 +32,9 @@ bool BHI260Driver::init() {
 }
 
 void BHI260Driver::updateFifoData() {
+    if (IRQPinState()) {
+        _activityCount = _activityCount + 1;
+    }
     sensortec.update();
 }
 
@@ -39,16 +44,18 @@ void BHI260Driver::configureSensor(SensorConfigurationPacket& config) {
 
 void BHI260Driver::flushFIFOs() {
     // Vacía repetidamente hasta que el pin INT baje a LOW (evita quedar trabado en HIGH)
+    _flushing = true;
     uint8_t max_attempts = 5;
     do {
-        // Lee la FIFO internamente
-        updateFifoData();
+        // Lee la FIFO directamente sin incrementar el contador de actividad ni disparar eventos de usuario
+        sensortec.update();
         // Descarta todos los paquetes decodificados
         while (availableSensorData()) {
             SensorDataPacket dummy;
             readSensorData(dummy);
         }
-    } while (_interruptPin != 0xFFFFFFFF && digitalRead(_interruptPin) == HIGH && --max_attempts > 0);
+    } while (IRQPinState() && --max_attempts > 0);
+    _flushing = false;
 }
 
 void BHI260Driver::disableNonWakeupFIFO() {
@@ -100,17 +107,29 @@ uint32_t BHI260Driver::getInterruptPin() const {
     return _interruptPin;
 }
 
+bool BHI260Driver::IRQPinState() const {
+    return (_interruptPin != 0xFFFFFFFF && digitalRead(_interruptPin) == HIGH);
+}
+
+void BHI260Driver::handleIrq() {
+    BHI260Driver* self = getInstance();
+    self->_activityCount = self->_activityCount + 1;
+    if (self->_isr_handler != nullptr) {
+        self->_isr_handler();
+    }
+}
+
 void BHI260Driver::configureInterrupt(void (*isr_handler)(void)) {
     if (_interruptPin != 0xFFFFFFFF) {
         _isr_handler = isr_handler;
         pinMode(_interruptPin, INPUT);
-        attachInterrupt(digitalPinToInterrupt(_interruptPin), _isr_handler, RISING);
+        attachInterrupt(digitalPinToInterrupt(_interruptPin), &BHI260Driver::handleIrq, RISING);
     }
 }
 
 void BHI260Driver::enableInterrupt() {
     if (_interruptPin != 0xFFFFFFFF && _isr_handler != nullptr) {
-        attachInterrupt(digitalPinToInterrupt(_interruptPin), _isr_handler, RISING);
+        attachInterrupt(digitalPinToInterrupt(_interruptPin), &BHI260Driver::handleIrq, RISING);
     }
 }
 

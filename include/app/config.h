@@ -92,6 +92,16 @@ inline const char* getBraceletUid() {
 #define FREQ_WRIST_OFF_HZ             50.0f
 #define OFF_WRIST_CONSECUTIVE_TARGET  5
 
+// =============================================================================
+// --- Ticker Maestro Unificado y Watchdog BHI260 ---
+// =============================================================================
+#define MASTER_TICK_PERIOD_SEC        30  // Base mínima común (< 50s del watchdog HW del PMIC)
+#define TICKS_PMIC_PING               1   // 1 * 30s = 30s
+#define TICKS_KEEP_ALIVE              2   // 2 * 30s = 60s
+#define TICKS_METRICS                 10  // 10 * 30s = 300s (5 min)
+#define TICKS_WDG_IRQ_STUCK           2   // 2 * 30s = 60s con pin INT clavado en HIGH sin actividad
+#define TICKS_WDG_STATE_REVALIDATE    4   // 4 * 30s = 120s sin actividad BHI -> revalidar one-shots/estado
+
 // Umbral de batería baja (en porcentaje)
 #define LOW_BATTERY_THRESHOLD_PERCENT 36
 
@@ -104,11 +114,11 @@ enum WarningId : uint8_t {
 // --- Configuración de Colas RTOS (Mailbox) ---
 // =============================================================================
 #ifndef TASK_QUEUE_SIZE
-#define TASK_QUEUE_SIZE 6 // 6 mensajes por cola (ahorro de RAM estática y margen holgado)
+#define TASK_QUEUE_SIZE 9 // 9 mensajes por cola (+50% respecto a 6 para mayor margen)
 #endif
 
 #ifndef SYSTEM_TASK_QUEUE_SIZE
-#define SYSTEM_TASK_QUEUE_SIZE (TASK_QUEUE_SIZE * 2) // 12 mensajes para SystemTask (orquestador)
+#define SYSTEM_TASK_QUEUE_SIZE (TASK_QUEUE_SIZE * 2) // 18 mensajes para SystemTask (orquestador)
 #endif
 
 // =============================================================================

@@ -28,6 +28,7 @@ public:
      * @brief Indica si el evento ocurrió (se recibió un paquete) desde la última vez que se limpió.
      */
     bool hasEventOccurred() const;
+    bool isEnabled();
 
     /**
      * @brief Baja la bandera de ocurrencia de evento.
@@ -85,8 +86,12 @@ public:
     static WristOffRepository* getInstance();
     void setData(SensorDataPacket &data) override;
     bool wasMotionCancelled() const;
+    uint8_t getConsecutiveCount() const;
+    bool isOffWristConfirmed() const;
+    void resetConsecutiveCount();
     void clearEventFlag();
 private:
     WristOffRepository();
     bool _motionCancelled = false;
+    uint8_t _consecutiveCount = 0;
 };
