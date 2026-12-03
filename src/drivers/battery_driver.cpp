@@ -1,4 +1,9 @@
 #include "drivers/battery_driver.h"
+#include <mbed.h>
+#include "utils/wire1_mutex.h"
+
+// Tiempo de deglitch de bajada del pin CD del BQ25120A (~100 us típ.) con margen de seguridad
+static constexpr uint32_t PMIC_CD_SETTLE_US = 200;
 
 // ==================================================================
 // Singleton
@@ -17,6 +22,8 @@ BatteryDriver::BatteryDriver() {
 }
 
 void BatteryDriver::init() {
+    rtos::ScopedMutexLock lock(getWire1Mutex());
+
     // Inicializar el controlador del sistema Nicla (PMIC BQ25120A, etc.)
     nicla::begin();
     
@@ -28,20 +35,30 @@ void BatteryDriver::init() {
     
     // Configurar el temporizador de seguridad de carga (3 horas)
     nicla::configureChargingSafetyTimer(ChargingSafetyTimerOption::ThreeHours);
+
+    wait_us(PMIC_CD_SETTLE_US);
 }
 
 bool BatteryDriver::runsOnBattery() {
+    rtos::ScopedMutexLock lock(getWire1Mutex());
+    // Esperar a que el pin CD (p25) complete su transición a Hi-Z tras cualquier acceso previo
+    wait_us(PMIC_CD_SETTLE_US);
     return nicla::runsOnBattery();
 }
 
 float BatteryDriver::getCurrentVoltage() {
-    return nicla::getCurrentBatteryVoltage();
+    rtos::ScopedMutexLock lock(getWire1Mutex());
+    float voltage = nicla::getCurrentBatteryVoltage();
+    wait_us(PMIC_CD_SETTLE_US);
+    return voltage;
 }
 
 void BatteryDriver::ping() {
+    rtos::ScopedMutexLock lock(getWire1Mutex());
     // Para reiniciar el watchdog de 50 segundos del PMIC, realizamos una lectura I2C
     // directamente al registro del PMIC utilizando la instancia expuesta por nicla.
     nicla::_pmic.getFastChargeControlRegister();
+    wait_us(PMIC_CD_SETTLE_US);
 }
 
 // Estructura de puntos de calibración (VBMON retornado por PMIC vs SoC real)
@@ -60,7 +77,12 @@ static const SocPoint SOC_TABLE[] = {
 static const size_t SOC_TABLE_SIZE = sizeof(SOC_TABLE) / sizeof(SOC_TABLE[0]);
 
 uint8_t BatteryDriver::getBatteryCharge() {
-    int8_t raw_pct = nicla::getBatteryVoltagePercentage();
+    int8_t raw_pct;
+    {
+        rtos::ScopedMutexLock lock(getWire1Mutex());
+        raw_pct = nicla::getBatteryVoltagePercentage();
+        wait_us(PMIC_CD_SETTLE_US);
+    }
     
     // Si hay error en I2C o valor anómalo
     if (raw_pct <= 0) return 0;
@@ -82,6 +104,9 @@ uint8_t BatteryDriver::getBatteryCharge() {
 }
 
 OperatingStatus BatteryDriver::getOperatingStatus() {
+    rtos::ScopedMutexLock lock(getWire1Mutex());
     // Retornamos el estado operativo reportado por el PMIC
-    return nicla::getOperatingStatus();
+    OperatingStatus status = nicla::getOperatingStatus();
+    wait_us(PMIC_CD_SETTLE_US);
+    return status;
 }

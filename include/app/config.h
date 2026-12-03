@@ -51,10 +51,10 @@
 #define THRESHOLD_FREE_FALL  2700 // 2300 // 2000 //1500  // Valor provisorio
 
 // Valor umbral minimo a partir del cual se considera que hubo un impacto.
-#define THRESHOLD_IMPACT 8000// 6500 // 7000     // Valor provisorio
+#define THRESHOLD_IMPACT 7000 // 8000// 6500 // 7000     // Valor provisorio
 
 // Valor umbral minimo a partir del cual se considera que hubo un impacto fuerte (deteccion directa sin freefall).
-#define THRESHOLD_IMPACT_HIGH 15000 // Valor provisorio
+#define THRESHOLD_IMPACT_HIGH 12000 // Valor provisorio
 
 // --- Umbrales para Detección de Reposo e Inmovilidad (MAD sobre magnitudes) ---
 #define THRESHOLD_NO_MOVEMENT_LOW   80.0f   // LSB de MAD: persona quieta (sueño / reposo relativo)
