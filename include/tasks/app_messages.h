@@ -33,15 +33,18 @@ enum LedNotifyFlags : uint8_t {
     
     LED_MODE_SOLID   = 0x10,
     LED_MODE_BLINK   = 0x20,
+    LED_MODE_MASK    = 0x30,
 
     // Tiempo de encendido en modo blink (bit 3)
     LED_ON_300MS     = 0x00,
     LED_ON_1S        = 0x08,
+    LED_ON_MASK      = 0x08,
 
     // Periodo en modo blink (bits 6..7)
     LED_PERIOD_1S    = 0x00,
     LED_PERIOD_10S   = 0x40,
     LED_PERIOD_1MIN  = 0x80,
+    LED_PERIOD_MASK  = 0xC0,
     
     // Perfiles pre-armados (como los viejos setLedWarn, setLedNotif)
     LED_PROFILE_WARN  = (LED_COLOR_YELLOW | LED_MODE_SOLID),

@@ -97,18 +97,18 @@ void App::init() {
     VibratorDriver* vibrator = VibratorDriver::getInstance();
     vibrator->init();
     
-    // PMIC (Bateri­a)
+    // PMIC (Bateria)
     BatteryDriver* battery = BatteryDriver::getInstance();
     battery->init();   
+
+    // Interfaz LED (se inicializa apenas está listo Wire1/LDO para limpiar cualquier color residual de bootloader/reset)
+    LedDriver* led = LedDriver::getInstance();
+    led->init();
 
     // Sensor Principal BHI260
     BHI260Driver* bhi260 = BHI260Driver::getInstance();
     bhi260->init();
     bhi260->configureInterrupt(isr_bhi260);
-
-    // Interfaz LED
-    LedDriver* led = LedDriver::getInstance();
-    led->init();
 
     DEBUG_PRINTLN("[App Init] Seteando IRQ Handlers");
     BtnRst* btnRst = BtnRst::getInstance();

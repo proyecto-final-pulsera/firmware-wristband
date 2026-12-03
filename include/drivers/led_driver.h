@@ -20,10 +20,4 @@ public:
     
     void setLedState(bool active);
     void setLedColor(RGBColors color);
-    
-    void setLedNotif();
-    void setLedAlarm();
-    void setLedWarn();
-    
-    void toggleLed();
 };

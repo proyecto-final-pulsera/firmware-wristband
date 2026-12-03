@@ -1,6 +1,5 @@
 #pragma once
 #include "drivers/comm_driver.h"
-#include "Nicla_System.h"
 #include <ArduinoBLE.h>
 
 class BleDriver : public CommDriver {

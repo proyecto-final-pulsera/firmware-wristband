@@ -46,11 +46,11 @@ class StepCounterRepository;
     (((flags) & VIB_DURATION_7S) ? VIB_TIME_7S_MS : VIB_TIME_2S_MS))
 
 #define DECODE_LED_ON_TIME(flags) \
-    (((flags) & LED_ON_1S) ? LED_ON_TIME_1S_MS : LED_ON_TIME_300MS_MS)
+    ((((flags) & LED_ON_MASK) == LED_ON_1S) ? LED_ON_TIME_1S_MS : LED_ON_TIME_300MS_MS)
 
 #define DECODE_LED_PERIOD(flags) \
-    (((flags) & LED_PERIOD_1MIN) ? LED_PERIOD_1MIN_MS : \
-    (((flags) & LED_PERIOD_10S) ? LED_PERIOD_10S_MS : LED_PERIOD_1S_MS))
+    ((((flags) & LED_PERIOD_MASK) == LED_PERIOD_1MIN) ? LED_PERIOD_1MIN_MS : \
+    ((((flags) & LED_PERIOD_MASK) == LED_PERIOD_10S) ? LED_PERIOD_10S_MS : LED_PERIOD_1S_MS))
 
 // Estructuras de datos a compartir 
 struct BatteryData {

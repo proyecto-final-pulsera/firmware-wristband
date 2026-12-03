@@ -174,7 +174,6 @@ void BleDriver::onBleWrite(BLEDevice central, BLECharacteristic characteristic) 
 void BleDriver::onBleConnect(BLEDevice central) {
     DEBUG_PRINT("[BLE_Driver] App conectada. MAC: ");
     DEBUG_PRINTLN(central.address());
-    nicla::leds.setColor(yellow); // Amarillo indica conectado esperando autenticacion UID
 }
 
 void BleDriver::onBleDisconnect(BLEDevice central) {
@@ -184,7 +183,6 @@ void BleDriver::onBleDisconnect(BLEDevice central) {
 
     DEBUG_PRINT("[BLE_Driver] App desconectada. MAC: ");
     DEBUG_PRINTLN(central.address());
-    nicla::leds.setColor(blue); // Vuelve a azul para indicar desconectado/esperando
 }
 
 // ==================================================================

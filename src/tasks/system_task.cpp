@@ -776,7 +776,7 @@ void SystemTask::applySystemUiStateActions() {
                 NotifyTelemetryTask::CMD_LED_NOTIFY,
                 TASK_SYSTEM,
                 PRIORITY_NORMAL,
-                LED_COLOR_BLUE | LED_MODE_BLINK | LED_ON_300MS | LED_PERIOD_10S
+                LED_COLOR_BLUE | LED_MODE_BLINK | LED_ON_300MS | LED_PERIOD_1S
             );
             break;
 
@@ -837,7 +837,7 @@ void SystemTask::applySystemUiStateActions() {
                 NotifyTelemetryTask::CMD_LED_NOTIFY,
                 TASK_SYSTEM,
                 PRIORITY_NORMAL,
-                LED_COLOR_RED | LED_MODE_BLINK | LED_ON_300MS | LED_PERIOD_1MIN
+                LED_COLOR_RED | LED_MODE_BLINK | LED_ON_300MS | LED_PERIOD_10S
             );
             break;
 
@@ -861,8 +861,12 @@ void SystemTask::applySystemUiStateActions() {
                 NotifyTelemetryTask::CMD_LED_NOTIFY,
                 TASK_SYSTEM,
                 PRIORITY_NORMAL,
-                LED_COLOR_GREEN | LED_MODE_BLINK | LED_ON_300MS | LED_PERIOD_1MIN
+                LED_COLOR_GREEN | LED_MODE_BLINK | LED_ON_300MS | LED_PERIOD_10S
             );
+            break;
+
+        default:
+            notifyTask<NotifyTelemetryTask>(NotifyTelemetryTask::CMD_LED_STOP);
             break;
     }
 }

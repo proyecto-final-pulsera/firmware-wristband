@@ -47,6 +47,7 @@ void NotifyTelemetryTask::run() {
     _led = LedDriver::getInstance();
     _battery = BatteryDriver::getInstance();
     _step_repo = StepCounterRepository::getInstance();
+    stopLed();
     
     while (true) {
         // Si alguna MDE está activa, esperamos con timeout periódico; si ambas están inactivas, bloqueamos sin consumir CPU
@@ -109,25 +110,45 @@ void NotifyTelemetryTask::run() {
                 }
                 case CMD_LED_NOTIFY: {
                     uint8_t led_flags = msg.flags;
+                    RGBColors color = decodeLedColor(led_flags);
+                    uint8_t mode = (led_flags & LED_MODE_MASK);
 
-                    if ((led_flags & LED_COLOR_MASK) == LED_COLOR_OFF) {
+                    if (color == RGBColors::off) {
                         stopLed();
-                    } else {
-                        _led->setLedColor(decodeLedColor(led_flags));
-                        _led->setLedState(true);
-                        _led_state = LED_STATE_ON;
+                        break;
+                    }
 
-                        if (led_flags & LED_MODE_BLINK) {
-                            _led_ton_ms = DECODE_LED_ON_TIME(led_flags);
-                            _led_period_ms = DECODE_LED_PERIOD(led_flags);
-                            _led_cycle_ms = millis();
-                            _led_active = true;
-                        } else {
-                            // Modo sólido: permanece en ON sin requerir ticks periódicos
+                    switch (mode) {
+                        case LED_MODE_SOLID:
+                            _led->setLedState(false);
+                            _led->setLedColor(color);
+                            _led->setLedState(true);
                             _led_ton_ms = LED_PERIOD_1S_MS;
                             _led_period_ms = LED_PERIOD_1S_MS;
+                            _led_state = LED_STATE_ON;
                             _led_active = false;
+                            break;
+
+                        case LED_MODE_BLINK: {
+                            uint32_t ton_ms = DECODE_LED_ON_TIME(led_flags);
+                            uint32_t period_ms = DECODE_LED_PERIOD(led_flags);
+
+                            _led->setLedState(false);
+                            _led->setLedColor(color);
+                            _led->setLedState(true);
+                            _led_ton_ms = ton_ms;
+                            _led_period_ms = period_ms;
+                            _led_cycle_ms = millis();
+                            _led_state = LED_STATE_ON;
+                            _led_active = (ton_ms < period_ms);
+                            break;
                         }
+
+                        default:
+                            // Modo no definido o ambiguo: apagado determinístico
+                            DEBUG_PRINTLN("[NOTIFY_TELEMETRY] Modo LED no definido -> apagando LED");
+                            stopLed();
+                            break;
                     }
                     break;
                 }
@@ -249,6 +270,7 @@ void NotifyTelemetryTask::updateVibratorMDE() {
 
 void NotifyTelemetryTask::stopLed() {
     _led->setLedState(false);
+    _led->setLedColor(RGBColors::off);
     _led_state = LED_STATE_IDLE;
     _led_active = false;
 }
@@ -274,5 +296,7 @@ void NotifyTelemetryTask::updateLedMDE() {
             _led->setLedState(true);
             _led_state = LED_STATE_ON;
         }
+    } else {
+        stopLed();
     }
 }
